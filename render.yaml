@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: sqlguard-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: SQLGUARD_API_TOKEN
+        generateValue: true

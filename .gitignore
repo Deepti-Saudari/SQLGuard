@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.db
+*.sqlite*
+.streamlit/secrets.toml
+.env
+.env.*
+!.env.example
+dist/
+build/
+*.egg-info/
+*.joblib
+data/
+artifacts/
