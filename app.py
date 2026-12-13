@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sqlite3
 import os
 import hashlib
 import time
@@ -9,6 +8,7 @@ from pathlib import Path
 import streamlit as st
 
 from sqlguard import SQLGuard
+from sqlguard.demo import create_demo_database
 
 st.set_page_config(page_title="SQLGuard · SQL review", page_icon="🛡️", layout="wide")
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -30,16 +30,9 @@ def runtime_dir() -> Path:
 
 @st.cache_resource
 def demo_database() -> str:
-    path = runtime_dir() / "shop.db"
-    if path.exists():
-        return str(path)
-    with sqlite3.connect(path) as conn:
-        conn.executescript("""
-            CREATE TABLE customers(id INTEGER PRIMARY KEY, name TEXT, country TEXT);
-            CREATE TABLE orders(id INTEGER PRIMARY KEY, customer_id INTEGER, order_date TEXT, amount REAL);
-            INSERT INTO customers VALUES (1,'Asha','India'),(2,'Ben','India'),(3,'Chen','China');
-            INSERT INTO orders VALUES (1,1,'2025-02-01',30),(2,1,'2024-06-01',50),(3,2,'2025-03-10',20);
-        """)
+    path = runtime_dir() / "sqlguard-demo-v2.sqlite3"
+    if not path.exists():
+        create_demo_database(path)
     return str(path)
 
 
@@ -67,8 +60,16 @@ with st.sidebar:
     st.header("Database")
     uploaded = st.file_uploader("Upload a SQLite database", type=["db", "sqlite", "sqlite3"])
     st.caption("Maximum size: 50 MiB. Queries run in read-only mode.")
+    demo_path = demo_database()
+    st.download_button(
+        "Download varied demo database",
+        data=Path(demo_path).read_bytes(),
+        file_name="sqlguard_demo.sqlite3",
+        mime="application/vnd.sqlite3",
+        help="Includes NULLs, duplicate values, multiple orders, an empty table, and intentionally unusual rows for testing.",
+    )
 
-db_path = demo_database()
+db_path = demo_path
 database_key = "demo"
 if uploaded:
     if uploaded.size > MAX_UPLOAD_BYTES:
@@ -170,10 +171,15 @@ if report:
 
     original_col, candidate_col = st.columns(2)
     with original_col:
-        st.subheader("Original result")
+        st.subheader("Query result")
         if report.preview.error:
             st.error(report.preview.error)
         else:
+            if report.preview.row_count == 0:
+                st.info("The query ran successfully and returned no rows.")
+            elif len(report.preview.columns) == 1 and len(report.preview.rows) == 1:
+                result_value = report.preview.rows[0][0]
+                st.metric(report.preview.columns[0], "NULL" if result_value is None else str(result_value))
             st.dataframe([dict(zip(report.preview.columns, row)) for row in report.preview.rows], width="stretch")
             st.caption(f"{report.preview.row_count} preview rows · {report.preview.elapsed_ms} ms" + (" · truncated" if report.preview.truncated else ""))
             if report.preview.null_counts:

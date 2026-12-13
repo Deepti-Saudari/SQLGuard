@@ -18,6 +18,8 @@ streamlit run app.py
 
 Open the local URL printed by Streamlit. The demo database and uploaded files are stored under `.sqlguard_runtime/` by default; set `SQLGUARD_DATA_DIR` to a writable location to change this. Uploaded files are removed when cleared in the UI and stale upload files are cleaned up after 24 hours. You can upload a SQLite database up to 50 MiB. Queries are restricted to one SELECT statement and executed read-only with a time limit.
 
+The sidebar includes **Download varied demo database**. It contains example customers, orders, products, support tickets, monthly targets, and an empty import table. Some rows deliberately exercise edge cases such as NULLs, duplicate values, multiple orders per customer, an invalid date, and orphan references. For example, the unfiltered `COUNT(*)` join returns 7 India order rows, while counting distinct Indian customers with orders during 2025 returns 3. These are test data, not production records.
+
 ## Optional AI suggestions
 
 The app works without a key when users provide SQL to check. To enable **Generate SQL from question** and **Ask AI for a candidate fix**, add these values to `.streamlit/secrets.toml` (create the file locally; never commit it):
@@ -81,7 +83,7 @@ sqlguard --db shop.db --question "Top 5 customers" --sql "SELECT name FROM custo
 
 ## Detection and model training
 
-Current static signals include a missing time condition, requested per-item breakdown without `GROUP BY`, requested top N without `LIMIT`, possible joined-row counting, parse/runtime errors, result preview null counts, duplicate preview rows, and empty results. These are review cues and can produce false positives or miss subtle errors. The default score is a heuristic, not a probability; its user-facing verdict avoids saying a query is correct when no rule fires.
+Current static signals include a missing or mismatched year condition, requested per-item breakdown without `GROUP BY`, requested top N without `LIMIT`, possible joined-row counting, parse/runtime errors, result preview null counts, duplicate preview rows, and empty results. These are review cues and can produce false positives or miss subtle errors. The default score is a heuristic, not a probability; its user-facing verdict avoids saying a query is correct when no rule fires. Single-value query results are highlighted above the preview table so aggregate output is easy to read.
 
 To create weak labels, prepare JSONL rows with `database`, `database_id`, `question`, `generated_sql`, and `reference_sql`, then run:
 
