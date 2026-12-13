@@ -13,3 +13,4 @@ build/
 *.joblib
 data/
 artifacts/
+.sqlguard_runtime/

@@ -7,6 +7,7 @@ import argparse
 import json
 import math
 import sqlite3
+import time
 from pathlib import Path
 
 from sqlguard import analyze
@@ -23,13 +24,25 @@ def canonical(value):
 
 def execute(path, sql):
     conn = sqlite3.connect(f"file:{Path(path).resolve().as_posix()}?mode=ro", uri=True)
-    conn.execute("PRAGMA query_only=ON")
-    cursor = conn.execute(sql)
-    rows = cursor.fetchall()
-    conn.close()
-    ordered = bool(_parse(sql).args.get("order"))
-    normalized = [tuple(canonical(v) for v in row) for row in rows]
-    return normalized if ordered else sorted(normalized, key=repr)
+    try:
+        conn.execute("PRAGMA query_only=ON")
+        deadline = time.monotonic() + 30
+        conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 1000)
+        rows = conn.execute(sql).fetchall()
+        ordered = bool(_parse(sql).args.get("order"))
+        normalized = [tuple(canonical(v) for v in row) for row in rows]
+        return normalized, ordered
+    finally:
+        conn.close()
+
+
+def equivalent(generated, reference):
+    generated_rows, generated_ordered = generated
+    reference_rows, reference_ordered = reference
+    # SQL result order is undefined unless both statements explicitly request it.
+    if generated_ordered and reference_ordered:
+        return generated_rows == reference_rows
+    return sorted(generated_rows, key=repr) == sorted(reference_rows, key=repr)
 
 
 def main():
@@ -45,7 +58,7 @@ def main():
                 generated = execute(record["database"], record["generated_sql"])
                 reference = execute(record["database"], record["reference_sql"])
                 report = analyze(record["question"], record["generated_sql"], record["database"])
-                row = {"database_id": record["database_id"], "wrong": generated != reference, "features": report.features}
+                row = {"database_id": record["database_id"], "wrong": not equivalent(generated, reference), "features": report.features}
                 output.write(json.dumps(row, default=str) + "\n")
                 count += 1
             except Exception as exc:

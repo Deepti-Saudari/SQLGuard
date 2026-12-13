@@ -3,6 +3,9 @@ from __future__ import annotations
 import tempfile
 import os
 import secrets
+import stat
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
@@ -11,6 +14,47 @@ from .core import SQLGuard
 
 app = FastAPI(title="SQLGuard", description="Explainable semantic risk checks for generated SQL", version="0.1.0")
 MAX_DATABASE_BYTES = 50 * 1024 * 1024
+
+
+@contextmanager
+def _uploaded_database(payload: bytes):
+    configured = os.getenv("SQLGUARD_DATA_DIR")
+    candidates = [Path(configured)] if configured else [
+        Path(tempfile.gettempdir()) / "sqlguard",
+        Path(__file__).resolve().parents[2] / ".sqlguard_runtime",
+    ]
+    path = None
+    for root in candidates:
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            cutoff = time.time() - 24 * 60 * 60
+            for stale in root.glob("api-upload-*.db"):
+                try:
+                    if stale.stat().st_mtime < cutoff:
+                        stale.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        except OSError:
+            continue
+        candidate = root / f"api-upload-{secrets.token_hex(16)}.db"
+        try:
+            candidate.write_bytes(payload)
+            try:
+                candidate.chmod(stat.S_IRUSR | stat.S_IWUSR)
+            except OSError:
+                pass
+            path = candidate
+            break
+        except OSError:
+            candidate.unlink(missing_ok=True)
+            if configured:
+                break
+    if path is None:
+        raise HTTPException(status_code=507, detail="SQLGuard could not create a private temporary database file")
+    try:
+        yield path
+    finally:
+        path.unlink(missing_ok=True)
 
 
 def _check_inputs(question: str, sql: str) -> None:
@@ -48,11 +92,27 @@ def check(question: str = Form(...), sql: str = Form(...), database: UploadFile 
         raise HTTPException(status_code=413, detail="Database exceeds the 50 MiB upload limit")
     if not payload.startswith(b"SQLite format 3\x00"):
         raise HTTPException(status_code=415, detail="Uploaded file is not a SQLite database")
-    with tempfile.TemporaryDirectory(prefix="sqlguard-") as tmp:
-        path = Path(tmp) / "upload.db"
-        path.write_bytes(payload)
+    with _uploaded_database(payload) as path:
         report = _analyze(question, sql, path)
         return report.to_dict()
+
+
+@app.post("/generate")
+def generate(question: str = Form(...), database: UploadFile = File(...), authorization: str | None = Header(default=None)):
+    """Generate a schema-grounded SELECT query with a configured LLM provider."""
+    _authorize(authorization)
+    _check_inputs(question, "SELECT 1")
+    payload = database.file.read(MAX_DATABASE_BYTES + 1)
+    if len(payload) > MAX_DATABASE_BYTES:
+        raise HTTPException(status_code=413, detail="Database exceeds the 50 MiB upload limit")
+    if not payload.startswith(b"SQLite format 3\x00"):
+        raise HTTPException(status_code=415, detail="Uploaded file is not a SQLite database")
+    with _uploaded_database(payload) as path:
+        try:
+            sql, report = SQLGuard().generate_sql(question, path)
+            return {"sql": sql, "report": report.to_dict()}
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/suggest")
@@ -65,9 +125,7 @@ def suggest(question: str = Form(...), sql: str = Form(...), database: UploadFil
         raise HTTPException(status_code=413, detail="Database exceeds the 50 MiB upload limit")
     if not payload.startswith(b"SQLite format 3\x00"):
         raise HTTPException(status_code=415, detail="Uploaded file is not a SQLite database")
-    with tempfile.TemporaryDirectory(prefix="sqlguard-") as tmp:
-        path = Path(tmp) / "upload.db"
-        path.write_bytes(payload)
+    with _uploaded_database(payload) as path:
         guard = SQLGuard()
         report = _analyze(question, sql, path)
         try:

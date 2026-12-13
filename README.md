@@ -1,6 +1,6 @@
 # SQLGuard
 
-SQLGuard is a deployable prototype for reviewing AI-generated SQLite queries. It parses SQL, runs it in read-only mode, checks question-to-query signals, and returns a plain-language risk report with a bounded result preview. An optional OpenAI-compatible endpoint can propose a candidate rewrite, which SQLGuard parses and executes before showing it beside the original result.
+SQLGuard is an end-user application for reviewing SQLite queries from natural-language questions. It parses SQL, executes it read-only, checks question-to-query signals, and returns an explainable risk report with bounded result previews. With an OpenAI-compatible key, users can generate a query from a question or ask for a cautious candidate fix; candidate SQL is parsed and executed before it is shown beside the original result.
 
 **A candidate rewrite is not proof of correctness.** SQLGuard does not claim benchmark accuracy, and the default risk score is a transparent heuristic, not a calibrated probability. A successful query can still answer the wrong question.
 
@@ -16,11 +16,11 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Open the local URL printed by Streamlit. The demo database is generated in a temporary folder; you can also upload a SQLite database up to 50 MiB. Queries are restricted to one SELECT statement and executed read-only with a time limit.
+Open the local URL printed by Streamlit. The demo database and uploaded files are stored under `.sqlguard_runtime/` by default; set `SQLGUARD_DATA_DIR` to a writable location to change this. Uploaded files are removed when cleared in the UI and stale upload files are cleaned up after 24 hours. You can upload a SQLite database up to 50 MiB. Queries are restricted to one SELECT statement and executed read-only with a time limit.
 
 ## Optional AI suggestions
 
-The app works without a key. To enable the **Ask AI for a candidate fix** button, add these values to `.streamlit/secrets.toml` (create the file locally; never commit it):
+The app works without a key when users provide SQL to check. To enable **Generate SQL from question** and **Ask AI for a candidate fix**, add these values to `.streamlit/secrets.toml` (create the file locally; never commit it):
 
 ```toml
 OPENAI_API_KEY = "your-key"
@@ -29,7 +29,7 @@ SQLGUARD_LLM_MODEL = "gpt-4o-mini"
 # OPENAI_BASE_URL = "https://api.openai.com/v1"
 ```
 
-The question, schema, SQL, and findings are sent to that endpoint only after the user clicks the suggestion button. The proposed SQL is parsed and run read-only against the same uploaded database, then shown as an unverified candidate. Do not upload sensitive databases unless your provider and organization permit that data transfer.
+Question, schema, SQL, and findings are sent to that endpoint only when a user clicks a generation or review button. Result rows are not sent. Generated or proposed SQL is parsed and run read-only against the same database, then shown as a candidate for user review. Do not use sensitive data unless your provider and organization permit that data transfer.
 
 ## Deploy the demo
 
@@ -41,7 +41,7 @@ The Streamlit demo works independently from the API. Streamlit Community Cloud d
 
 ## Deploy the API
 
-The API accepts database file uploads rather than arbitrary paths on its host. Upload limit is 50 MiB. The `/suggest` route sends the submitted question, schema, SQL, and findings to the configured OpenAI-compatible API when an API key is present.
+The API accepts database file uploads rather than arbitrary paths on its host. Upload limit is 50 MiB. `/generate` creates a query from a question and uploaded schema; `/suggest` reviews SQL and proposes a candidate. Those routes send the question, schema, SQL, and findings to the configured OpenAI-compatible API when an API key is present. Result rows are not sent.
 
 Local run:
 
@@ -50,7 +50,7 @@ pip install -e ".[api]"
 uvicorn sqlguard.api:app --app-dir src --host 0.0.0.0 --port 8000
 ```
 
-For a public deployment, set `SQLGUARD_API_TOKEN` to a long random secret and pass `Authorization: Bearer <token>` on `/check` and `/suggest` requests. The Render blueprint in `render.yaml` generates this token for you. Add `OPENAI_API_KEY` only if you want AI candidate suggestions, and optionally set `SQLGUARD_LLM_MODEL` / `OPENAI_BASE_URL`.
+For a public deployment, set `SQLGUARD_API_TOKEN` to a long random secret and pass `Authorization: Bearer <token>` on `/check`, `/generate`, and `/suggest` requests. The Render blueprint in `render.yaml` generates this token for you. Add `OPENAI_API_KEY` to enable generation and review, and optionally set `SQLGUARD_LLM_MODEL` / `OPENAI_BASE_URL`.
 
 ```bash
 curl -X POST http://localhost:8000/check \
@@ -60,7 +60,7 @@ curl -X POST http://localhost:8000/check \
   -F 'database=@shop.db'
 ```
 
-`GET /health` is public for host health checks. The `/check` and `/suggest` routes are open in local development if `SQLGUARD_API_TOKEN` is unset; always configure the token before exposing the API to the public internet. A `Dockerfile` and Render blueprint are included. API hosting is a separate service from Streamlit.
+`GET /health` is public for host health checks. The `/check`, `/generate`, and `/suggest` routes are open in local development if `SQLGUARD_API_TOKEN` is unset; always configure the token before exposing the API to the public internet. A `Dockerfile` and Render blueprint are included. API hosting is a separate service from Streamlit.
 
 ## Python library and CLI
 
@@ -72,7 +72,7 @@ report = SQLGuard().check(
     "SELECT COUNT(*) FROM customers c JOIN orders o ON c.id=o.customer_id WHERE c.country='India'",
     "shop.db",
 )
-print(report.verdict, report.confidence, report.explanation)
+print(report.verdict, report.risk_score, report.explanation)
 ```
 
 ```bash
@@ -81,7 +81,7 @@ sqlguard --db shop.db --question "Top 5 customers" --sql "SELECT name FROM custo
 
 ## Detection and model training
 
-Current static signals include a missing time condition, requested per-item breakdown without `GROUP BY`, requested top N without `LIMIT`, possible joined-row counting, parse/runtime errors, and empty results. These are weak review cues and can produce false positives or miss subtle errors.
+Current static signals include a missing time condition, requested per-item breakdown without `GROUP BY`, requested top N without `LIMIT`, possible joined-row counting, parse/runtime errors, result preview null counts, duplicate preview rows, and empty results. These are review cues and can produce false positives or miss subtle errors. The default score is a heuristic, not a probability; its user-facing verdict avoids saying a query is correct when no rule fires.
 
 To create weak labels, prepare JSONL rows with `database`, `database_id`, `question`, `generated_sql`, and `reference_sql`, then run:
 
