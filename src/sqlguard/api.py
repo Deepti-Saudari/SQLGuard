@@ -6,6 +6,7 @@ import secrets
 import stat
 import time
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
@@ -70,6 +71,20 @@ def _authorize(authorization: str | None) -> None:
         raise HTTPException(status_code=401, detail="Missing or invalid bearer token")
 
 
+@lru_cache(maxsize=1)
+def _organization_engine(url: str):
+    from sqlalchemy import create_engine
+    from sqlalchemy.engine import make_url
+
+    parsed = make_url(url)
+    if parsed.get_backend_name() != "postgresql":
+        raise ValueError("SQLGUARD_DATABASE_URL must use PostgreSQL")
+    if parsed.drivername in {"postgres", "postgresql"}:
+        parsed = parsed.set(drivername="postgresql+psycopg")
+    return create_engine(parsed, pool_pre_ping=True, pool_size=5, max_overflow=5, pool_recycle=1800,
+                         pool_timeout=5, connect_args={"connect_timeout": 5})
+
+
 def _analyze(question: str, sql: str, path: Path):
     try:
         return SQLGuard().check(question, sql, path)
@@ -95,6 +110,58 @@ def check(question: str = Form(...), sql: str = Form(...), database: UploadFile 
     with _uploaded_database(payload) as path:
         report = _analyze(question, sql, path)
         return report.to_dict()
+
+
+@app.post("/check-connection")
+def check_connection(question: str = Form(...), sql: str = Form(...), authorization: str | None = Header(default=None)):
+    """Check SQL against the centrally configured, read-only PostgreSQL source."""
+    _authorize(authorization)
+    _check_inputs(question, sql)
+    url = os.getenv("SQLGUARD_DATABASE_URL")
+    if not url:
+        raise HTTPException(status_code=503, detail="No organization database is configured")
+    try:
+        return SQLGuard().check(question, sql, _organization_engine(url)).to_dict()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        # Avoid returning connection URLs or driver diagnostics that could expose secrets.
+        raise HTTPException(status_code=503, detail="Organization database check failed; review server logs and database connectivity") from exc
+
+
+@app.post("/generate-connection")
+def generate_connection(question: str = Form(...), authorization: str | None = Header(default=None)):
+    """Generate SQL against the configured PostgreSQL schema."""
+    _authorize(authorization)
+    _check_inputs(question, "SELECT 1")
+    url = os.getenv("SQLGUARD_DATABASE_URL")
+    if not url:
+        raise HTTPException(status_code=503, detail="No organization database is configured")
+    try:
+        sql, report = SQLGuard().generate_sql(question, _organization_engine(url))
+        return {"sql": sql, "report": report.to_dict()}
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/suggest-connection")
+def suggest_connection(question: str = Form(...), sql: str = Form(...), authorization: str | None = Header(default=None)):
+    """Suggest a candidate edit against the configured PostgreSQL schema."""
+    _authorize(authorization)
+    _check_inputs(question, sql)
+    url = os.getenv("SQLGUARD_DATABASE_URL")
+    if not url:
+        raise HTTPException(status_code=503, detail="No organization database is configured")
+    try:
+        engine = _organization_engine(url)
+        guard = SQLGuard()
+        report = guard.check(question, sql, engine)
+        _, candidate = guard.propose_fix(report, engine)
+        return {"original": report.to_dict(), "candidate": candidate.to_dict()}
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Organization database review failed; review server logs and database connectivity") from exc
 
 
 @app.post("/generate")

@@ -3,6 +3,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip install --no-cache-dir ".[api]"
-EXPOSE 8000
-CMD ["uvicorn", "sqlguard.api:app", "--host", "0.0.0.0", "--port", "8000"]
+COPY start_api.py ./start_api.py
+RUN pip install --no-cache-dir ".[api,org]"
+RUN groupadd --gid 10001 sqlguard && useradd --uid 10001 --gid 10001 --create-home sqlguard
+USER sqlguard
+EXPOSE 10000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.getenv('PORT','8000')+'/health', timeout=3)"
+CMD ["python", "start_api.py"]

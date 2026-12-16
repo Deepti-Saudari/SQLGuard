@@ -1,2 +1,2 @@
--e .
-streamlit>=1.32
+-e .[org]
+streamlit[auth]>=1.42,<2

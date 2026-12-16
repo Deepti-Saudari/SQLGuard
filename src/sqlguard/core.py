@@ -82,11 +82,11 @@ def _json_value(value: Any) -> Any:
     return value
 
 
-def _parse(sql: str):
+def _parse(sql: str, dialect: str = "sqlite"):
     if sqlglot is None:
         raise RuntimeError("Install SQLGuard dependencies with: pip install -e .")
     try:
-        return sqlglot.parse_one(sql, read="sqlite")
+        return sqlglot.parse_one(sql, read=dialect)
     except Exception as exc:
         raise ValueError(f"SQL could not be parsed: {exc}") from exc
 
@@ -126,17 +126,70 @@ def _question_findings(question: str, tree: Any, schema_text: str) -> list[Findi
     return findings
 
 
-def _execute(db_path: str | Path, sql: str, timeout_seconds: float, max_rows: int) -> QueryPreview:
+def _is_engine(target: Any) -> bool:
+    try:
+        from sqlalchemy.engine import Engine
+        return isinstance(target, Engine)
+    except ImportError:
+        return False
+
+
+def database_dialect(target: Any) -> str:
+    """Return the SQLGlot dialect for a SQLite path or SQLAlchemy engine."""
+    if _is_engine(target):
+        if target.dialect.name != "postgresql":
+            raise ValueError("Configured organization databases must use PostgreSQL")
+        return "postgres"
+    return "sqlite"
+
+
+def _schema_for_target(target: Any, timeout_seconds: float = 2.0) -> str:
+    if not _is_engine(target):
+        conn = _readonly_connection(target)
+        try:
+            return _schema(conn)
+        finally:
+            conn.close()
+    from sqlalchemy import inspect
+
+    with target.connect() as conn:
+        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        conn.exec_driver_sql(f"SET LOCAL statement_timeout = {int(timeout_seconds * 1000)}")
+        inspector = inspect(conn)
+        statements = []
+        for name in sorted(inspector.get_table_names() + inspector.get_view_names()):
+            columns = inspector.get_columns(name)
+            definition = ", ".join(f"{column['name']} {column['type']}" for column in columns)
+            quoted_name = target.dialect.identifier_preparer.quote(name)
+            statements.append(f"CREATE TABLE {quoted_name} ({definition})")
+        return "\n".join(statements)
+
+
+def get_database_schema(target: Any, timeout_seconds: float = 2.0) -> str:
+    """Read the available schema through the same read-only connection policy as query checks."""
+    return _schema_for_target(target, timeout_seconds)
+
+
+def _execute(db_path: Any, sql: str, timeout_seconds: float, max_rows: int, dialect: str) -> QueryPreview:
     preview = QueryPreview()
     started = time.perf_counter()
     conn = None
     try:
-        conn = _readonly_connection(db_path)
-        deadline = time.monotonic() + timeout_seconds
-        conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 1000)
-        cur = conn.execute(sql)
-        preview.columns = [d[0] for d in (cur.description or [])]
-        data = cur.fetchmany(max_rows + 1)
+        if _is_engine(db_path):
+            with db_path.connect() as conn:
+                conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+                conn.exec_driver_sql(f"SET LOCAL statement_timeout = {int(timeout_seconds * 1000)}")
+                result = conn.exec_driver_sql(sql)
+                preview.columns = list(result.keys())
+                data = result.fetchmany(max_rows + 1)
+                result.close()
+        else:
+            conn = _readonly_connection(db_path)
+            deadline = time.monotonic() + timeout_seconds
+            conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 1000)
+            cur = conn.execute(sql)
+            preview.columns = [d[0] for d in (cur.description or [])]
+            data = cur.fetchmany(max_rows + 1)
         preview.truncated = len(data) > max_rows
         data = data[:max_rows]
         preview.rows = [[_json_value(value) for value in row] for row in data]
@@ -174,36 +227,31 @@ def _features(question: str, tree: Any, findings: list[Finding], preview: QueryP
     }
 
 
-def analyze(question: str, sql: str, db_path: str | Path, *, timeout_seconds: float = 2.0, max_rows: int = 20) -> AnalysisReport:
-    """Analyze read-only SQLite SQL using explainable static and execution signals."""
+def analyze(question: str, sql: str, db_path: Any, *, timeout_seconds: float = 2.0, max_rows: int = 20) -> AnalysisReport:
+    """Analyze read-only SQLite or PostgreSQL SQL using explainable signals."""
     if not question.strip() or not sql.strip():
         raise ValueError("Both question and SQL are required")
     if not 0 < timeout_seconds <= 30:
         raise ValueError("timeout_seconds must be greater than 0 and at most 30")
     if not 1 <= max_rows <= 1000:
         raise ValueError("max_rows must be between 1 and 1000")
-    tree = _parse(sql)
+    dialect = database_dialect(db_path)
+    tree = _parse(sql, dialect)
     if not isinstance(tree, exp.Query):
         raise ValueError("Only read-only SELECT queries are supported")
     # Reject multi-statement input and mutating CTEs / command constructs.
     try:
-        statements = sqlglot.parse(sql, read="sqlite")
+        statements = sqlglot.parse(sql, read=dialect)
     except Exception as exc:
         raise ValueError(f"SQL could not be parsed: {exc}") from exc
     if len(statements) != 1 or not isinstance(statements[0], exp.Query):
         raise ValueError("Only one SELECT query is supported")
-    schema_text = ""
-    conn = None
     try:
-        conn = _readonly_connection(db_path)
-        schema_text = _schema(conn)
+        schema_text = _schema_for_target(db_path, timeout_seconds)
     except Exception:
-        pass
-    finally:
-        if conn is not None:
-            conn.close()
+        schema_text = ""
     findings = _question_findings(question, tree, schema_text)
-    preview = _execute(db_path, sql, timeout_seconds, max_rows)
+    preview = _execute(db_path, sql, timeout_seconds, max_rows, dialect)
     if preview.error:
         findings.insert(0, Finding("execution_error", "QUERY", "high", f"The query could not be executed: {preview.error}"))
     features = _features(question, tree, findings, preview)
@@ -253,19 +301,18 @@ class SQLGuard:
         except (urllib.error.URLError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise RuntimeError(f"LLM request failed or returned invalid JSON: {exc}") from exc
 
-    def generate_sql(self, question: str, db_path: str | Path) -> tuple[str, AnalysisReport]:
+    def generate_sql(self, question: str, db_path: Any) -> tuple[str, AnalysisReport]:
         """Generate a SELECT query from a question and schema, then parse and execute it."""
         if not question.strip():
             raise ValueError("Question is required")
         try:
-            conn = _readonly_connection(db_path)
-            schema_text = _schema(conn)
-            conn.close()
-        except sqlite3.Error as exc:
+            schema_text = _schema_for_target(db_path)
+            dialect = database_dialect(db_path)
+        except Exception as exc:
             raise ValueError(f"Could not read SQLite schema: {exc}") from exc
         result = self._call_llm_json(
-            "Write one SQLite SELECT query that answers the question using the provided schema. Use only tables and columns in the schema. Return JSON with sql and explanation. Do not invent schema details or write statements.",
-            {"question": question, "schema": schema_text[:30_000]},
+            f"Write one {dialect} SELECT query that answers the question using the provided schema. Use only tables and columns in the schema. Return JSON with sql and explanation. Do not invent schema details or write statements.",
+            {"question": question, "schema": schema_text[:30_000], "dialect": dialect},
         )
         sql = str(result.get("sql", "")).strip()
         if not sql:
@@ -276,7 +323,7 @@ class SQLGuard:
         report.suggested_preview = report.preview
         return sql, report
 
-    def check(self, question: str, sql: str, db_path: str | Path, **options: Any) -> AnalysisReport:
+    def check(self, question: str, sql: str, db_path: Any, **options: Any) -> AnalysisReport:
         report = analyze(question, sql, db_path, **options)
         if self.model is not None:
             feature_names = self.model_features or getattr(self.model, "feature_names_in_", sorted(report.features))
@@ -286,7 +333,7 @@ class SQLGuard:
             report.verdict = "likely wrong" if probability >= 0.5 else "likely correct"
         return report
 
-    def propose_fix(self, report: AnalysisReport, db_path: str | Path) -> tuple[str, AnalysisReport]:
+    def propose_fix(self, report: AnalysisReport, db_path: Any) -> tuple[str, AnalysisReport]:
         """Ask a configured OpenAI-compatible endpoint for a candidate, then analyze it."""
         candidate = self._call_llm_json(
             "Review whether the SQL answers the question. First determine whether it is likely already correct. If it is correct or evidence is insufficient, return the exact original SQL unchanged. Otherwise return one conservative SQLite SELECT query that fixes the strongest supported issue. Return JSON with keys is_correct (boolean), sql, and explanation. Never propose writes or multiple statements.",

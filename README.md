@@ -1,6 +1,6 @@
 # SQLGuard
 
-SQLGuard is an end-user application for reviewing SQLite queries from natural-language questions. It parses SQL, executes it read-only, checks question-to-query signals, and returns an explainable risk report with bounded result previews. With an OpenAI-compatible key, users can generate a query from a question or ask for a cautious candidate fix; candidate SQL is parsed and executed before it is shown beside the original result.
+SQLGuard is an end-user application for reviewing SQL against SQLite demo/uploads or an organization-configured PostgreSQL source. It parses SQL, executes it in read-only mode, checks question-to-query signals, and returns an explainable risk report with bounded result previews. With an OpenAI-compatible key, users can generate a query from a question or ask for a cautious candidate fix; candidate SQL is parsed and executed before it is shown beside the original result.
 
 **A candidate rewrite is not proof of correctness.** SQLGuard does not claim benchmark accuracy, and the default risk score is a transparent heuristic, not a calibrated probability. A successful query can still answer the wrong question.
 
@@ -33,13 +33,29 @@ SQLGUARD_LLM_MODEL = "gpt-4o-mini"
 
 Question, schema, SQL, and findings are sent to that endpoint only when a user clicks a generation or review button. Result rows are not sent. Generated or proposed SQL is parsed and run read-only against the same database, then shown as a candidate for user review. Do not use sensitive data unless your provider and organization permit that data transfer.
 
-## Deploy the demo
+## Organization setup
+
+The app uses your organization's OpenID Connect provider for sign-in. Streamlit supports providers such as Microsoft Entra ID, Okta, Google Identity, and Auth0. Configure the provider in `[auth]` in your deployment's Streamlit secrets; use [.streamlit/secrets.example.toml](.streamlit/secrets.example.toml) as a template. Register the redirect URL as `https://<your-app-host>/oauth2callback`. Keep client secrets and the `cookie_secret` in the hosting platform's secrets manager.
+
+Set `SQLGUARD_REQUIRE_AUTH=true` and configure `SQLGUARD_ALLOWED_EMAIL_DOMAINS` or `SQLGUARD_ALLOWED_EMAILS` as an additional application access allow-list. OIDC identifies the user; the allow-list decides which accounts can use SQLGuard. Do not use a public consumer identity provider for company access unless your identity provider restricts sign-in to company accounts.
+
+Set `SQLGUARD_DATABASE_URL` to a managed PostgreSQL URL for the shared organization database. Use a dedicated database role with only `CONNECT`, schema `USAGE`, and `SELECT` on approved tables and views; set its `search_path` to the approved schemas. SQLGuard starts a read-only transaction and applies a database statement timeout for every query. Configure provider-required TLS in the connection URL. Do not grant this account write or administrative privileges. The app keeps the connection URL on the server and does not render it to users. SQLite uploads are disabled by default when an organization URL is configured; set `SQLGUARD_ALLOW_SQLITE_UPLOADS=true` only if your data policy allows them. `SQLGUARD_REQUIRE_DATABASE=true` makes startup fail closed when the connection is missing.
+
+The PostgreSQL URL is used by both the Streamlit app and the optional API service. Configure it in the secrets manager for each service. The API also requires `SQLGUARD_API_TOKEN` when exposed publicly. `/check-connection`, `/generate-connection`, and `/suggest-connection` use the configured PostgreSQL source; `/check`, `/generate`, and `/suggest` remain available for uploaded SQLite databases.
+
+For container deployments, use `Dockerfile.streamlit` for the UI and `Dockerfile` for the API. Both start scripts bind to the hosting platform's `PORT` (defaulting to 8501 for the UI and 8000 for the API locally). The Streamlit entry point can read a runtime-mounted secret file from `/etc/secrets/streamlit_secrets.toml` (or set `SQLGUARD_STREAMLIT_SECRETS_FILE` to another path); it copies that file into Streamlit's runtime config directory. Never bake credentials into the image. `requirements.txt` includes Streamlit's OIDC support and the PostgreSQL driver.
+
+The Render Blueprint defines both the UI and API services. During the initial Blueprint setup, provide the PostgreSQL URL, the allowed email domain, and any LLM key when prompted. After creating the UI service, add a Render **secret file** named `streamlit_secrets.toml` with the `[auth]` section from the example, using the real OIDC client values and the deployed UI redirect URL. Render exposes Docker secret files at `/etc/secrets/<filename>` at runtime. The identity provider and PostgreSQL server must permit network access from the deployed services. Free Render instances can sleep; use an always-on plan for routine organization use.
+
+This repository provides the integration points, but a live organization deployment still needs your IdP application, managed PostgreSQL instance, hosting account, network allow-list/TLS setup, and real secrets. SQLGuard currently has one organization-wide read-only database role and email/domain access rules; it does not include per-user database permissions, team-specific data isolation, SCIM provisioning, or a durable audit-log service. Treat it as an internally deployed review tool after your administrator completes the controls required by your organization.
+
+## Deploy the local/demo app
 
 1. Push this repository to a GitHub repository.
 2. In Streamlit Community Cloud, create an app from the repository and set the main file to `app.py`. `requirements.txt` installs the project and demo dependencies.
 3. Optionally add `OPENAI_API_KEY` and `SQLGUARD_LLM_MODEL` under the app's Secrets settings.
 
-The Streamlit demo works independently from the API. Streamlit Community Cloud deployment requires your own account and repository access; this workspace is prepared but not published.
+The SQLite demo works without an organization database. Streamlit Community Cloud deployment requires your own account and repository access. Use the organization setup above for SSO and a managed database.
 
 ## Deploy the API
 
@@ -48,11 +64,11 @@ The API accepts database file uploads rather than arbitrary paths on its host. U
 Local run:
 
 ```bash
-pip install -e ".[api]"
+pip install -e ".[api,org]"
 uvicorn sqlguard.api:app --app-dir src --host 0.0.0.0 --port 8000
 ```
 
-For a public deployment, set `SQLGUARD_API_TOKEN` to a long random secret and pass `Authorization: Bearer <token>` on `/check`, `/generate`, and `/suggest` requests. The Render blueprint in `render.yaml` generates this token for you. Add `OPENAI_API_KEY` to enable generation and review, and optionally set `SQLGUARD_LLM_MODEL` / `OPENAI_BASE_URL`.
+For a public deployment, set `SQLGUARD_API_TOKEN` to a long random secret and pass `Authorization: Bearer <token>` on all `/check*`, `/generate*`, and `/suggest*` requests. The Render blueprint in `render.yaml` generates this token for you. Add `SQLGUARD_DATABASE_URL` for the `*-connection` routes, `OPENAI_API_KEY` to enable generation and review, and optionally set `SQLGUARD_LLM_MODEL` / `OPENAI_BASE_URL`.
 
 ```bash
 curl -X POST http://localhost:8000/check \
@@ -62,7 +78,9 @@ curl -X POST http://localhost:8000/check \
   -F 'database=@shop.db'
 ```
 
-`GET /health` is public for host health checks. The `/check`, `/generate`, and `/suggest` routes are open in local development if `SQLGUARD_API_TOKEN` is unset; always configure the token before exposing the API to the public internet. A `Dockerfile` and Render blueprint are included. API hosting is a separate service from Streamlit.
+For the organization PostgreSQL source, submit `question` and `sql` as form fields to `/check-connection`, `question` to `/generate-connection`, and `question` plus `sql` to `/suggest-connection`; the service reads the database URL from its environment and never accepts a client-provided connection URL.
+
+`GET /health` is public for host health checks. The SQL review routes are open in local development if `SQLGUARD_API_TOKEN` is unset; always configure the token before exposing the API to the public internet. A `Dockerfile` and Render blueprint are included. API hosting is a separate service from Streamlit.
 
 ## Python library and CLI
 
@@ -105,7 +123,7 @@ These papers provide research methods, not a ready-made SQLGuard product. This i
 
 ## Limitations and safety
 
-- SQLite only. PostgreSQL support is not included.
+- Organization database connections support PostgreSQL; SQLite uploads and the demo remain supported. Other database engines are not included.
 - Semantic rules cannot establish correctness; ambiguous language and domain-specific business rules need context.
 - Candidate SQL is not accepted automatically and must be reviewed by a person.
 - The API has no built-in rate limiting or user accounts. Put it behind a managed gateway if needed.

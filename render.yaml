@@ -1,9 +1,38 @@
 services:
   - type: web
+    name: sqlguard-ui
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile.streamlit
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: SQLGUARD_REQUIRE_AUTH
+        value: "true"
+      - key: SQLGUARD_REQUIRE_DATABASE
+        value: "true"
+      - key: SQLGUARD_ALLOW_SQLITE_UPLOADS
+        value: "false"
+      - key: SQLGUARD_ALLOWED_EMAIL_DOMAINS
+        sync: false
+      - key: SQLGUARD_DATABASE_URL
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: SQLGUARD_LLM_MODEL
+        value: gpt-4o-mini
+  - type: web
     name: sqlguard-api
     runtime: docker
     plan: free
     healthCheckPath: /health
     envVars:
+      - key: PORT
+        value: "10000"
       - key: SQLGUARD_API_TOKEN
         generateValue: true
+      - key: SQLGUARD_DATABASE_URL
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
