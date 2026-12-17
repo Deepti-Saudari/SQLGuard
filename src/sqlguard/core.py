@@ -111,8 +111,8 @@ def _question_findings(question: str, tree: Any, schema_text: str) -> list[Findi
     top = re.search(r"\btop\s+(\d+)\b", q)
     if top and not tree.args.get("limit"):
         findings.append(Finding("missing_limit", "LIMIT", "medium", f"The question asks for the top {top.group(1)}, but the query has no LIMIT."))
-    if re.search(r"\bhow many (customers|users|people|orders|products)\b", q):
-        match = re.search(r"\bhow many (customers|users|people|orders|products)\b", q)
+    if re.search(r"\bhow many (?:distinct\s+|unique\s+)?(customers|users|people|orders|products)\b", q):
+        match = re.search(r"\bhow many (?:distinct\s+|unique\s+)?(customers|users|people|orders|products)\b", q)
         noun = match.group(1)
         aggs = list(tree.find_all(exp.Count)) if exp else []
         if aggs and re.search(r"count\s*\(\s*\*\s*\)", sql_text) and noun in ("customers", "users", "people", "products") and tree.find(exp.Join):
