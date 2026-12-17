@@ -101,7 +101,7 @@ sqlguard --db shop.db --question "Top 5 customers" --sql "SELECT name FROM custo
 
 ## Detection and model training
 
-Current static signals include a missing or mismatched year condition, requested per-item breakdown without `GROUP BY`, requested top N without `LIMIT`, possible joined-row counting, parse/runtime errors, result preview null counts, duplicate preview rows, and empty results. These are review cues and can produce false positives or miss subtle errors. The default score is a heuristic, not a probability; its user-facing verdict avoids saying a query is correct when no rule fires. Single-value query results are highlighted above the preview table so aggregate output is easy to read.
+Current static signals include a missing or mismatched year condition, a missing filter for a recognized country named in the question when the schema has a location column, requested per-item breakdown without `GROUP BY`, requested top N without `LIMIT`, possible joined-row counting, parse/runtime errors, result preview null counts, duplicate preview rows, and empty results. These are review cues and can produce false positives or miss subtle errors. The default score is a heuristic, not a probability; its user-facing verdict avoids saying a query is correct when no rule fires. Single-value query results are highlighted above the preview table so aggregate output is easy to read.
 
 To create weak labels, prepare JSONL rows with `database`, `database_id`, `question`, `generated_sql`, and `reference_sql`, then run:
 

@@ -17,6 +17,11 @@ from .demo import create_demo_database
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 SCENARIOS = {
+    "Requested country filter omitted": {
+        "question": "How many customers from India placed an order in 2025?",
+        "sql": "SELECT COUNT(DISTINCT c.id) AS customers FROM customers c JOIN orders o ON c.id = o.customer_id WHERE o.order_date >= '2025-01-01' AND o.order_date < '2026-01-01'",
+        "note": "The query has the correct year and avoids join fan-out, but never filters customers to India.",
+    },
     "Join fan-out + missing year": {
         "question": "How many distinct customers from India ordered during 2025?",
         "sql": "SELECT COUNT(*) FROM customers c JOIN orders o ON c.id = o.customer_id WHERE c.country = 'India'",

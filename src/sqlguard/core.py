@@ -98,6 +98,57 @@ def _question_findings(question: str, tree: Any, schema_text: str) -> list[Findi
     time_terms = re.search(r"\b(20\d{2}|19\d{2}|last year|this year|in \d{4}|during \d{4})\b", q)
     where = tree.args.get("where")
     where_text = where.sql(dialect="sqlite").lower() if where else ""
+
+    # A query can contain the right join and date range while silently omitting
+    # a concrete dimension requested in the question (for example, India).
+    # Keep this rule schema-aware and limited to a small set of unambiguous
+    # geographic values so ordinary words in a question do not become filters.
+    schema_columns = {
+        column.lower()
+        for column in re.findall(r"(?i)(?:CREATE\s+TABLE\s+[^\(]+\(|,\s*)([\w\"`\[\]]+)\s+[\w(]", schema_text)
+    }
+    location_columns = {
+        name for name in schema_columns
+        if name.strip('"`[]').lower() in {
+            "country", "country_code", "country_name", "region", "state",
+            "province", "city", "territory", "location",
+        }
+    }
+    country_names = (
+        "united states", "united kingdom", "south korea", "north korea",
+        "new zealand", "south africa", "saudi arabia", "czech republic",
+        "india", "canada", "australia", "germany", "france", "italy",
+        "spain", "brazil", "japan", "china", "mexico", "singapore",
+        "ireland", "pakistan", "bangladesh", "indonesia", "nigeria",
+        "kenya", "egypt", "uae", "usa", "uk",
+    )
+    requested_locations = {
+        name for name in country_names
+        if re.search(r"\b(?:from|in|within|for)\s+(?:the\s+)?" + re.escape(name) + r"\b", q)
+    }
+    if requested_locations and location_columns:
+        country_codes = {"india": {"in"}, "united states": {"us", "usa"}, "usa": {"us"}, "united kingdom": {"gb", "uk"}, "uk": {"gb"}}
+        matched: set[str] = set()
+        if where is not None and exp:
+            for predicate in where.walk():
+                if isinstance(predicate, (exp.EQ, exp.In)):
+                    cols = [node.name.lower() for node in predicate.find_all(exp.Column)]
+                    values = [str(node.this).lower() for node in predicate.find_all(exp.Literal) if node.is_string]
+                    for column in cols:
+                        if column not in location_columns:
+                            continue
+                        for value in values:
+                            normalized = value.strip().lower()
+                            for requested in requested_locations:
+                                if normalized == requested or normalized in country_codes.get(requested, set()):
+                                    matched.add(requested)
+        missing = sorted(requested_locations - matched)
+        if missing:
+            label = ", ".join(value.title() for value in missing)
+            findings.append(Finding(
+                "missing_question_filter", "WHERE", "high",
+                f"The question specifies {label}, but no matching location filter was found in WHERE. Check that the requested location is constrained.",
+            ))
     time_column = re.search(r"\b(date|year|time|created|ordered|order_date|timestamp)\w*\b", where_text)
     time_operator = re.search(r"(?:>=|<=|<>|!=|>|<|\bbetween\b|\blike\b|\bin\s*\(|\s=\s)", where_text)
     asked_year = re.search(r"\b(?:19|20)\d{2}\b", q)
