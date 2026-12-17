@@ -57,15 +57,21 @@ STYLE = """
 html, body, [class*="css"] { font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 h1, h2, h3 { letter-spacing: -.035em; }
 p, li { color: #aab3c1; }
-div[data-testid="stButton"] > button { min-height: 2.75rem; border-radius: 10px; border: 1px solid #303947; background: #151b25; color: #e9edf4; font-weight: 650; transition: transform .16s ease, border-color .16s ease, background .16s ease; }
-div[data-testid="stButton"] > button:hover { border-color: #ff6474; color: #fff; background: #202632; transform: translateY(-1px); }
-div[data-testid="stButton"] > button[kind="primary"] { background: #ff5267; border-color: #ff5267; color: #170b11; font-weight: 750; box-shadow: 0 8px 24px rgba(255,82,103,.17); }
-div[data-testid="stButton"] > button[kind="primary"]:hover { background: #ff7080; border-color: #ff7080; }
+div[data-testid="stButton"] > button, div[data-testid="stFormSubmitButton"] > button { min-height: 2.75rem; border-radius: 10px; border: 1px solid #303947; background: #151b25; color: #e9edf4; font-weight: 650; transition: transform .16s ease, border-color .16s ease, background .16s ease, box-shadow .16s ease; }
+div[data-testid="stButton"] > button:hover, div[data-testid="stFormSubmitButton"] > button:hover { border-color: #ff6474; color: #fff; background: #202632; transform: translateY(-1px); }
+div[data-testid="stButton"] > button:focus-visible, div[data-testid="stFormSubmitButton"] > button:focus-visible { outline: 3px solid #ff8490; outline-offset: 3px; }
+div[data-testid="stButton"] > button:active, div[data-testid="stFormSubmitButton"] > button:active { transform: translateY(1px) scale(.99); }
+div[data-testid="stButton"] > button[kind="primary"], div[data-testid="stFormSubmitButton"] > button[kind="primary"] { background: #ff5267; border-color: #ff5267; color: #170b11; font-weight: 750; box-shadow: 0 8px 24px rgba(255,82,103,.17); }
+div[data-testid="stButton"] > button[kind="primary"]:hover, div[data-testid="stFormSubmitButton"] > button[kind="primary"]:hover { background: #ff7080; border-color: #ff7080; }
 div[data-testid="stTextInput"] input, div[data-testid="stTextArea"] textarea, div[data-testid="stSelectbox"] div[data-baseweb="select"] { background: #10151e; border-color: #2d3746; border-radius: 10px; }
 [data-testid="stMetric"] { background: #10151e; border: 1px solid #26303d; border-radius: 12px; padding: .8rem 1rem; }
 [data-testid="stMetricLabel"] { color: #929eae; }
 [data-testid="stExpander"] { border-color: #2a3442; border-radius: 12px; }
 [data-testid="stTabs"] button { font-weight: 650; }
+div[data-testid="stRadio"] [role="radiogroup"] { gap: .4rem; flex-wrap: wrap; }
+div[data-testid="stRadio"] [role="radiogroup"] label { margin:0; padding:.42rem .68rem; border:1px solid #26303d; border-radius:999px; background:#10151e; transition:background .16s ease,border-color .16s ease,transform .16s ease; }
+div[data-testid="stRadio"] [role="radiogroup"] label:hover { border-color:#687487; transform:translateY(-1px); }
+div[data-testid="stRadio"] [role="radiogroup"] label:has([aria-checked="true"]) { border-color:#ff6576; background:#28171e; }
 .sg-topbar { display:flex; align-items:center; justify-content:space-between; padding:.6rem 0 1.15rem; border-bottom:1px solid #232b37; margin-bottom:1.35rem; }
 .sg-brand { display:flex; align-items:center; gap:.66rem; }
 .sg-brand-name { color:#f3f4f7; font-size:1.18rem; font-weight:820; letter-spacing:-.045em; }
@@ -73,6 +79,7 @@ div[data-testid="stTextInput"] input, div[data-testid="stTextArea"] textarea, di
 .sg-top-right { display:flex; align-items:center; gap:.6rem; color:#aab3c1; font-size:.75rem; }
 .sg-live { border:1px solid #29473d; color:#8fe2b5; padding:.37rem .62rem; border-radius:999px; background:#0d1b18; letter-spacing:.09em; font-size:.65rem; font-weight:750; }
 .sg-hero { display:grid; grid-template-columns:1.06fr .94fr; min-height:280px; border:1px solid #2b3442; border-radius:20px; overflow:hidden; background:linear-gradient(112deg,#171c26 0%,#111722 56%,#14121b 100%); margin:.1rem 0 1.25rem; position:relative; }
+.sg-hero, .sg-login-hero { animation: sg-rise-in .58s cubic-bezier(.2,.75,.25,1) both; }
 .sg-hero-copy { padding:2rem 2.2rem; display:flex; flex-direction:column; justify-content:center; position:relative; z-index:1; }
 .sg-eyebrow { color:#ff7885; font-size:.68rem; font-weight:800; letter-spacing:.18em; text-transform:uppercase; }
 .sg-hero h1 { color:#f7f7f8; font-size:clamp(2.1rem,4vw,3.45rem); line-height:1.02; margin:.65rem 0 .85rem; max-width:650px; }
@@ -80,6 +87,8 @@ div[data-testid="stTextInput"] input, div[data-testid="stTextArea"] textarea, di
 .sg-hero-copy p { color:#a9b2c0; font-size:.98rem; line-height:1.65; max-width:540px; margin:0; }
 .sg-hero-art { display:flex; align-items:center; justify-content:center; min-width:0; background:radial-gradient(circle at 56% 50%,rgba(255,82,103,.12),transparent 53%); }
 .sg-hero-art svg { width:min(100%,500px); height:auto; }
+.sg-hero-art .sg-shield-emblem, .sg-login-art .sg-shield-emblem { transform-box:fill-box; transform-origin:center; animation: sg-shield-drift 5.5s ease-in-out infinite; }
+.sg-hero-art svg > circle, .sg-login-art svg > circle { animation: sg-signal-pulse 3s ease-in-out infinite; transform-box:fill-box; transform-origin:center; }
 .sg-kicker { display:flex; align-items:center; gap:.55rem; margin-top:1.25rem; color:#b4bdc9; font-size:.72rem; }
 .sg-kicker span { color:#ffaab2; border:1px solid #55333c; border-radius:999px; padding:.25rem .55rem; background:#25171d; }
 .sg-section-head { display:flex; align-items:end; justify-content:space-between; gap:1rem; margin:.1rem 0 .9rem; }
@@ -87,6 +96,7 @@ div[data-testid="stTextInput"] input, div[data-testid="stTextArea"] textarea, di
 .sg-section-head p { margin:.3rem 0 0; font-size:.82rem; }
 .sg-label { color:#8b97a8; font-size:.67rem; text-transform:uppercase; letter-spacing:.14em; font-weight:800; }
 .sg-report { border:1px solid #2b3543; background:linear-gradient(145deg,#121822,#0e131b); padding:1rem 1.1rem; border-radius:14px; margin:.8rem 0; }
+.sg-report, .sg-find, .sg-step { animation: sg-rise-in .38s ease-out both; }
 .sg-report-title { display:flex; align-items:center; gap:.55rem; color:#f4f5f7; font-weight:760; }
 .sg-report-copy { color:#a8b2c0; font-size:.84rem; margin-top:.45rem; line-height:1.55; }
 .sg-find { border-left:3px solid #fb6575; padding:.72rem .9rem; background:#1a131a; border-radius:0 10px 10px 0; margin:.5rem 0; }
@@ -116,6 +126,11 @@ div[data-testid="stTextInput"] input, div[data-testid="stTextArea"] textarea, di
 .sg-step b { display:block; color:#ff7885; font-size:.67rem; letter-spacing:.12em; }
 .sg-step strong { display:block; color:#edf0f4; margin:.45rem 0 .25rem; }
 .sg-step span { color:#9da8b7; font-size:.78rem; line-height:1.45; }
+.sg-step:nth-child(2) { animation-delay:70ms; }
+.sg-step:nth-child(3) { animation-delay:140ms; }
+@keyframes sg-rise-in { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
+@keyframes sg-shield-drift { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-5px); } }
+@keyframes sg-signal-pulse { 0%,100% { opacity:.07; } 50% { opacity:.13; } }
 @media (max-width: 850px) {
   .block-container { padding: .75rem 1rem 1.4rem; }
   .sg-hero { grid-template-columns:1fr; }
@@ -127,6 +142,9 @@ div[data-testid="stTextInput"] input, div[data-testid="stTextArea"] textarea, di
   .sg-login-side { padding:1.4rem .3rem; }
   .sg-steps { grid-template-columns:1fr; }
   .sg-footer { flex-direction:column; align-items:flex-start; gap:.4rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior:auto !important; animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; }
 }
 </style>
 """
@@ -156,9 +174,10 @@ ART = """
  <rect x="25" y="165" width="130" height="74" rx="10" fill="#101722" stroke="#354252"/>
  <text x="40" y="187" fill="#8390a1" font-family="monospace" font-size="8">DATA SIGNALS</text><path d="M40 201h45M40 212h64M40 223h35" stroke="#95dfb2" stroke-width="3" stroke-linecap="round" opacity=".9"/>
  <circle cx="279" cy="149" r="87" fill="#ff5369" opacity=".07" filter="url(#glow)"/>
- <path d="M277 58 350 83v60c0 49-29 83-73 108-44-25-73-59-73-108V83z" fill="url(#shieldFill)" stroke="#fff" stroke-width="2"/>
+ <g class="sg-shield-emblem"><path d="M277 58 350 83v60c0 49-29 83-73 108-44-25-73-59-73-108V83z" fill="url(#shieldFill)" stroke="#fff" stroke-width="2"/>
  <path d="M277 76 333 95v49c0 37-21 64-56 85V76z" fill="url(#redFill)"/>
  <path d="m245 143 21 21 43-48" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+ </g>
  <rect x="373" y="92" width="111" height="47" rx="10" fill="#111822" stroke="#385044"/>
  <circle cx="390" cy="108" r="4" fill="#95dfb2"/><text x="402" y="111" fill="#ccebd8" font-family="monospace" font-size="8">READ ONLY</text><text x="390" y="128" fill="#8491a2" font-family="monospace" font-size="8">TIME BOXED</text>
  <rect x="378" y="177" width="105" height="42" rx="9" fill="#21151c" stroke="#57323d"/>
@@ -231,8 +250,12 @@ def _enter_demo() -> None:
 
 
 def _leave_demo() -> None:
+    _release_uploaded_database()
     st.session_state["sqlguard_demo_access"] = False
-    for key in ("last_report", "candidate", "uploaded_db_path", "uploaded_db_digest"):
+    for key in (
+        "last_report", "candidate", "last_question", "last_sql", "last_database_key",
+        "review_count", "question_input", "sql_input", "scenario_loaded_message",
+    ):
         st.session_state.pop(key, None)
 
 
@@ -409,6 +432,9 @@ def _source_picker(database_url: str | None):
                 _leave_demo()
                 st.rerun()
             else:
+                _release_uploaded_database()
+                for key in ("last_report", "candidate", "last_question", "last_sql", "last_database_key", "review_count", "question_input", "sql_input"):
+                    st.session_state.pop(key, None)
                 st.logout()
     if source != "Upload SQLite":
         _release_uploaded_database()
@@ -419,12 +445,16 @@ def _set_scenario() -> None:
     scenario = SCENARIOS[st.session_state["scenario_choice"]]
     st.session_state["question_input"] = scenario["question"]
     st.session_state["sql_input"] = scenario["sql"]
+    st.session_state["workspace_section"] = "⌕  SQL Review"
+    st.session_state["scenario_loaded_message"] = f"{st.session_state['scenario_choice']} loaded into SQL Review."
     st.session_state.pop("last_report", None)
     st.session_state.pop("candidate", None)
 
 
 def _review_tab(guard: SQLGuard, db_target, database_key: str, api_key: str | None) -> None:
     st.markdown('<div class="sg-section-head"><div><h2>Review console</h2><p>Put the natural-language request beside the SQL it produced.</p></div><span class="sg-label">01 / ANALYZE</span></div>', unsafe_allow_html=True)
+    if message := st.session_state.pop("scenario_loaded_message", None):
+        st.success(message)
     if db_target is None:
         st.info("Choose Demo data or upload a SQLite database in the left panel before reviewing a query.")
         return
@@ -583,11 +613,14 @@ def run() -> None:
     stat2.metric("Data source", "Demo" if source in {"Demo data", "demo"} else "Connected" if source == "Organization PostgreSQL" else "SQLite upload")
     stat3.metric("Execution mode", "READ ONLY")
 
-    review_tab, scenario_tab, about_tab = st.tabs(["⌕  SQL Review", "◈  Scenario Lab", "◉  Field Guide"])
-    with review_tab:
+    section = st.radio(
+        "Workspace section", ["⌕  SQL Review", "◈  Scenario Lab", "◉  Field Guide"],
+        horizontal=True, label_visibility="collapsed", key="workspace_section",
+    )
+    if section == "⌕  SQL Review":
         _review_tab(guard, db_target, database_key, api_key)
-    with scenario_tab:
+    elif section == "◈  Scenario Lab":
         _scenario_tab()
-    with about_tab:
+    else:
         _about_tab()
     _footer(demo_mode or source in {"Demo data", "demo"})

@@ -6,7 +6,7 @@ COPY src ./src
 COPY app.py ./app.py
 COPY start_streamlit.py ./start_streamlit.py
 COPY .streamlit/config.toml ./.streamlit/config.toml
-RUN pip install --no-cache-dir -e ".[org]" "streamlit[auth]>=1.42,<2"
+RUN pip install --no-cache-dir -e ".[org]" "streamlit[auth]>=1.50,<2"
 RUN groupadd --gid 1000 render-secrets && useradd --uid 10001 --gid 1000 --create-home sqlguard && chown -R sqlguard:render-secrets /app
 USER sqlguard
 EXPOSE 10000
