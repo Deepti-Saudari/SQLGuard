@@ -387,7 +387,8 @@ def _identity_gate() -> tuple[bool, str | None]:
         auth_config = st.secrets.get("auth")
     except Exception:
         auth_config = None
-    require_auth = _enabled(_setting("SQLGUARD_REQUIRE_AUTH"), bool(auth_config))
+    require_scim = _enabled(_setting("SQLGUARD_REQUIRE_SCIM_PROVISIONING"), False) or bool(_setting("SQLGUARD_GROUP_DATABASE_URLS"))
+    require_auth = _enabled(_setting("SQLGUARD_REQUIRE_AUTH"), bool(auth_config) or require_scim)
     if auth_config or require_auth:
         if not auth_config:
             _login_screen(None)
@@ -407,6 +408,18 @@ def _identity_gate() -> tuple[bool, str | None]:
             if email not in allowed_emails and domain not in allowed_domains:
                 st.error("Your organization account is not approved for SQLGuard.")
                 st.stop()
+        if require_scim:
+            scim_url = _setting("SQLGUARD_SCIM_READ_DATABASE_URL") or _setting("SQLGUARD_SCIM_DATABASE_URL")
+            try:
+                from .scim import find_provisioned_user
+                profile = find_provisioned_user(str(identity or ""), scim_url)
+            except Exception:
+                st.error("The provisioning directory is unavailable. Access is blocked until it can be checked.")
+                st.stop()
+            if not profile or not profile.get("active"):
+                st.error("Your organization account is not active in SQLGuard provisioning.")
+                st.stop()
+            st.session_state["sqlguard_scim_groups"] = [group.get("display", "") for group in profile.get("groups", []) if group.get("display")]
         return False, str(identity) if identity else None
     if not st.session_state.get("sqlguard_demo_access"):
         _login_screen(None)
@@ -449,7 +462,8 @@ def _release_uploaded_database() -> None:
         st.session_state.pop(key, None)
 
 
-def _source_picker(database_url: str | None, identity: str | None, user_database_urls=None, require_user_url=False):
+def _source_picker(database_url: str | None, identity: str | None, user_database_urls=None, require_user_url=False,
+                   scim_groups=None, group_database_urls=None, require_group_url=False):
     db_target = None
     database_key = ""
     demo_path = _demo_database()
@@ -459,7 +473,7 @@ def _source_picker(database_url: str | None, identity: str | None, user_database
         st.caption("SIGNAL DESK / QUERY REVIEW")
         st.divider()
         st.markdown('<span class="sg-label">Data source</span>', unsafe_allow_html=True)
-        if database_url or user_database_urls or require_user_url:
+        if database_url or user_database_urls or group_database_urls or require_user_url or require_group_url:
             if _enabled(_setting("SQLGUARD_ALLOW_SQLITE_UPLOADS"), False):
                 source = st.radio("Choose a source", ["Organization PostgreSQL", "Upload SQLite", "Demo data"], label_visibility="collapsed")
             else:
@@ -474,6 +488,9 @@ def _source_picker(database_url: str | None, identity: str | None, user_database
                     identity, database_url,
                     raw_user_urls=user_database_urls,
                     require_user_url=require_user_url,
+                    groups=scim_groups,
+                    raw_group_urls=group_database_urls,
+                    require_group_url=require_group_url,
                 )
                 db_target = _organization_database(resolved_url)
                 database_key = "postgres:" + hashlib.sha256(f"{resolved_url}:{identity}".encode()).hexdigest()
@@ -696,17 +713,21 @@ def run() -> None:
     guard = _guard(api_key, model, base_url or None)
     database_url = _setting("SQLGUARD_DATABASE_URL")
     user_database_urls = _setting("SQLGUARD_USER_DATABASE_URLS")
+    group_database_urls = _setting("SQLGUARD_GROUP_DATABASE_URLS")
     require_user_url = _enabled(_setting("SQLGUARD_REQUIRE_USER_DATABASE_URLS"), False)
+    require_group_url = _enabled(_setting("SQLGUARD_REQUIRE_GROUP_DATABASE_URLS"), False)
     require_database = _enabled(_setting("SQLGUARD_REQUIRE_DATABASE"), False)
-    if require_database and not (database_url or user_database_urls):
-        st.error("The organization database is required but has not been configured. Ask an administrator to set SQLGUARD_DATABASE_URL or SQLGUARD_USER_DATABASE_URLS.")
+    if require_database and not (database_url or user_database_urls or group_database_urls):
+        st.error("The organization database is required but has not been configured. Ask an administrator to set SQLGUARD_DATABASE_URL, SQLGUARD_USER_DATABASE_URLS, or SQLGUARD_GROUP_DATABASE_URLS.")
         st.stop()
 
     _topbar(identity, demo_mode)
     with st.sidebar:
         if identity:
             st.caption(f"SIGNED IN / {identity}")
-    db_target, database_key, source = _source_picker(database_url, identity, user_database_urls, require_user_url)
+    scim_groups = st.session_state.get("sqlguard_scim_groups", [])
+    db_target, database_key, source = _source_picker(database_url, identity, user_database_urls, require_user_url,
+                                                      scim_groups, group_database_urls, require_group_url)
     _hero(demo_mode or source in {"Demo data", "demo"}, bool(source == "Organization PostgreSQL"))
     reviewed = st.session_state.get("review_count", 0)
     stat1, stat2, stat3 = st.columns(3)

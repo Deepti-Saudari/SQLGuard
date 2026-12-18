@@ -16,6 +16,12 @@ services:
         value: "true"
       - key: SQLGUARD_USER_DATABASE_URLS
         sync: false
+      - key: SQLGUARD_REQUIRE_SCIM_PROVISIONING
+        value: "true"
+      - key: SQLGUARD_SCIM_READ_DATABASE_URL
+        sync: false
+      - key: SQLGUARD_GROUP_DATABASE_URLS
+        sync: false
       - key: SQLGUARD_ALLOW_SQLITE_UPLOADS
         value: "false"
       - key: SQLGUARD_ALLOWED_EMAIL_DOMAINS
@@ -39,6 +45,16 @@ services:
       - key: SQLGUARD_USER_DATABASE_URLS
         sync: false
       - key: SQLGUARD_API_USER_TOKENS
+        sync: false
+      - key: SQLGUARD_REQUIRE_SCIM_PROVISIONING
+        value: "true"
+      - key: SQLGUARD_SCIM_DATABASE_URL
+        sync: false
+      - key: SQLGUARD_SCIM_TOKEN
+        generateValue: true
+      - key: SQLGUARD_SCIM_BASE_URL
+        sync: false
+      - key: SQLGUARD_GROUP_DATABASE_URLS
         sync: false
       - key: OPENAI_API_KEY
         sync: false

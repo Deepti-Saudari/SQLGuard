@@ -43,18 +43,57 @@ def user_database_url_map(raw: Any = None) -> dict[str, str]:
     return mapping
 
 
+def group_database_url_map(raw: Any = None) -> dict[str, str]:
+    """Read SCIM group display-name to PostgreSQL login URL mappings."""
+    value = raw if raw is not None else os.getenv("SQLGUARD_GROUP_DATABASE_URLS")
+    mapping = _as_mapping(value, "SQLGUARD_GROUP_DATABASE_URLS")
+    if not mapping:
+        return {}
+    try:
+        from sqlalchemy.engine import make_url
+    except ImportError as exc:
+        raise RuntimeError("Install SQLGuard organization dependencies to use group database URLs") from exc
+    for group, database_url in mapping.items():
+        if not group or not database_url:
+            raise ValueError("SQLGUARD_GROUP_DATABASE_URLS must map group names to PostgreSQL URLs")
+        try:
+            parsed = make_url(database_url)
+        except Exception as exc:
+            raise ValueError("SQLGUARD_GROUP_DATABASE_URLS contains an invalid database URL") from exc
+        if parsed.get_backend_name() != "postgresql" or not parsed.host or not parsed.username:
+            raise ValueError("SQLGUARD_GROUP_DATABASE_URLS must contain PostgreSQL URLs with a host and login role")
+    return mapping
+
+
 def database_url_for_identity(
     identity: str | None,
     shared_url: str | None,
     *,
     raw_user_urls: Any = None,
     require_user_url: bool | None = None,
+    groups: list[str] | None = None,
+    raw_group_urls: Any = None,
+    require_group_url: bool | None = None,
 ) -> str:
     """Resolve the caller's own DB login, failing closed when mapping is enabled."""
     mapping = user_database_url_map(raw_user_urls)
     required = require_user_url
     if required is None:
         required = os.getenv("SQLGUARD_REQUIRE_USER_DATABASE_URLS", "false").strip().lower() in {"1", "true", "yes", "on"}
+    group_mapping = group_database_url_map(raw_group_urls)
+    group_required = require_group_url
+    if group_required is None:
+        group_required = os.getenv("SQLGUARD_REQUIRE_GROUP_DATABASE_URLS", "false").strip().lower() in {"1", "true", "yes", "on"}
+    if group_required and not group_mapping:
+        raise ValueError("Group database access is required, but no SCIM group-to-database URL map is configured")
+    if group_mapping:
+        group_names = {str(group).strip().lower() for group in (groups or [])}
+        targets = {group_mapping[name] for name in group_names if name in group_mapping}
+        if not targets:
+            raise PermissionError("Your account has no SCIM group with an assigned database connection.")
+        if len(targets) > 1:
+            raise PermissionError("Your SCIM groups map to different databases. Ask your administrator to resolve the assignment.")
+        return next(iter(targets))
     if required and not mapping:
         raise ValueError("Per-user database access is required, but no email-to-database URL map is configured")
     if mapping:

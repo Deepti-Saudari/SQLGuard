@@ -10,11 +10,29 @@ from functools import lru_cache
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
 
-from .access import api_identity_for_token, database_url_for_identity, user_database_url_map
+from .access import api_identity_for_token, database_url_for_identity, group_database_url_map, user_database_url_map
 from .core import SQLGuard
+from .scim import SCIMError, find_provisioned_user, router as scim_router
 
 app = FastAPI(title="SQLGuard", description="Explainable semantic risk checks for generated SQL", version="0.1.0")
+app.include_router(scim_router)
+
+
+@app.middleware("http")
+async def scim_media_type(request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/scim/v2/") and response.status_code != 204:
+        response.headers["content-type"] = "application/scim+json"
+    return response
+
+
+@app.exception_handler(SCIMError)
+async def scim_error_response(request, exc: SCIMError):
+    return JSONResponse(status_code=exc.status, content=exc.body, media_type="application/scim+json")
+
+
 MAX_DATABASE_BYTES = 50 * 1024 * 1024
 
 
@@ -70,15 +88,26 @@ def _authorize(authorization: str | None) -> str | None:
     try:
         identity = api_identity_for_token(authorization)
         has_user_database_urls = bool(user_database_url_map())
-    except ValueError as exc:
+        has_group_database_urls = bool(group_database_url_map())
+    except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail="API identity or per-user database configuration is invalid") from exc
     if identity == "":
         raise HTTPException(status_code=401, detail="Missing or invalid per-user API token")
-    if identity and not has_user_database_urls:
-        raise HTTPException(status_code=503, detail="Per-user API tokens require a user-to-database URL map")
+    if identity and not (has_user_database_urls or has_group_database_urls):
+        raise HTTPException(status_code=503, detail="Per-user API tokens require a user or group database URL map")
     require_user_url = os.getenv("SQLGUARD_REQUIRE_USER_DATABASE_URLS", "false").strip().lower() in {"1", "true", "yes", "on"}
-    if (has_user_database_urls or require_user_url) and not identity:
+    require_scim = os.getenv("SQLGUARD_REQUIRE_SCIM_PROVISIONING", "false").strip().lower() in {"1", "true", "yes", "on"}
+    if (has_user_database_urls or has_group_database_urls or require_user_url or require_scim) and not identity:
         raise HTTPException(status_code=401, detail="Per-user API tokens are required when per-user database access is enabled")
+    if require_scim or has_group_database_urls:
+        if not identity:
+            raise HTTPException(status_code=401, detail="A provisioned SCIM user identity is required")
+        try:
+            profile = find_provisioned_user(identity)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="SCIM provisioning directory is unavailable") from exc
+        if not profile or not profile.get("active"):
+            raise HTTPException(status_code=403, detail="This account is not active in SCIM provisioning")
     expected = os.getenv("SQLGUARD_API_TOKEN")
     if expected and identity is None and (not authorization or not secrets.compare_digest(authorization, f"Bearer {expected}")):
         raise HTTPException(status_code=401, detail="Missing or invalid bearer token")
@@ -87,7 +116,16 @@ def _authorize(authorization: str | None) -> str | None:
 
 def _organization_target(url: str | None, identity: str | None):
     try:
-        resolved_url = database_url_for_identity(identity, url)
+        group_urls = group_database_url_map()
+        groups: list[str] = []
+        if group_urls:
+            if not identity:
+                raise PermissionError("A provisioned SCIM identity is required for group database access")
+            profile = find_provisioned_user(identity)
+            if not profile or not profile.get("active"):
+                raise PermissionError("Your account has no active SCIM provisioning record")
+            groups = [group.get("display", "") for group in profile.get("groups", []) if group.get("display")]
+        resolved_url = database_url_for_identity(identity, url, groups=groups, raw_group_urls=group_urls)
         return _organization_engine(resolved_url)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
