@@ -174,6 +174,57 @@ div[data-testid="stRadio"] [role="radiogroup"] label:has([aria-checked="true"]) 
   .sg-section-head { align-items:flex-start; flex-direction:column; }
 }
 @media (prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior:auto !important; animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; } }
+
+/* SecuServe-inspired night grid: blue light and fine orbital arcs rise from below. */
+:root { color-scheme:dark; --paper:#080b10; --paper2:#0b1017; --ink:#eef3fa; --muted:#9aa9b9; --line:rgba(185,207,231,.18); --jade:#82b9e7; --jade2:#a6d0f5; --coral:#f19b79; --lime:#a8c9e8; }
+.stApp { position:relative; isolation:isolate; color:var(--ink); background:transparent !important; }
+.stApp::before { content:""; position:fixed; inset:0; z-index:-1; pointer-events:none; background-image:linear-gradient(rgba(181,207,234,.055) 1px,transparent 1px),linear-gradient(90deg,rgba(181,207,234,.055) 1px,transparent 1px),radial-gradient(ellipse 82% 47% at 50% 105%,rgba(144,194,239,.78) 0%,rgba(91,148,205,.44) 25%,rgba(34,64,97,.22) 49%,transparent 76%),linear-gradient(180deg,#07090d 0%,#090d13 56%,#101b28 100%); background-size:42px 42px,42px 42px,100% 100%,100% 100%; }
+.stApp::after { content:""; position:fixed; inset:0; z-index:-1; pointer-events:none; opacity:.84; background-image:radial-gradient(ellipse 65% 42% at 50% 108%,transparent 98.9%,rgba(205,229,252,.58) 99.05%,transparent 99.25%),radial-gradient(ellipse 53% 33% at 50% 108%,transparent 98.8%,rgba(192,222,250,.38) 99%,transparent 99.25%),linear-gradient(180deg,transparent 73.7%,rgba(196,222,247,.24) 73.85%,transparent 74.05%); }
+[data-testid="stAppViewContainer"],[data-testid="stMain"],section.main { background:transparent !important; }
+[data-testid="stHeader"] { background:rgba(7,9,13,.35); }
+.block-container { position:relative; z-index:1; }
+[data-testid="stSidebar"] { background:rgba(7,10,15,.88); border-right:1px solid rgba(184,208,233,.16); }
+h1,h2,h3,h4,label,.stMarkdown,.stCaption { color:var(--ink); }
+p,li { color:var(--muted); }
+.sg-topbar { border-bottom-color:var(--line); }
+.sg-brand-name,.sg-hero h1,.sg-section-head h2,.sg-report-title,.sg-find strong,.sg-empty h3,.sg-step strong { color:#edf4fc; }
+.sg-brand-tag,.sg-top-right,.sg-section-head p,.sg-label,.sg-footer { color:#9cacc0; }
+.sg-live { border-color:rgba(147,204,239,.38); color:#c7e8ff; background:rgba(85,149,202,.16); }
+.sg-hero { border-color:rgba(177,207,236,.22); background:linear-gradient(112deg,rgba(10,14,20,.92),rgba(13,21,31,.78) 55%,rgba(35,60,84,.64)); box-shadow:0 18px 48px rgba(0,0,0,.24); }
+.sg-hero:after { background:rgba(108,169,222,.17); }
+.sg-eyebrow { color:#a8c9e9; }
+.sg-hero h1 em { color:#a6d1f6; }
+.sg-hero-copy p,.sg-kicker { color:#bdcada; }
+.sg-kicker span { color:#c8e5ff; border-color:rgba(157,203,242,.34); background:rgba(94,150,198,.14); }
+.sg-report { border-color:rgba(183,211,237,.2); background:linear-gradient(140deg,rgba(15,22,31,.94),rgba(18,31,44,.92)); }
+.sg-report-copy,.sg-find p,.sg-empty p,.sg-step span { color:#aebccc; }
+.sg-find { background:rgba(111,51,42,.35); }
+.sg-find.med { background:rgba(113,83,33,.34); }
+.sg-find.low { background:rgba(37,83,99,.38); }
+.sg-empty,.sg-step,[data-testid="stMetric"],[data-testid="stExpander"],.sg-login-note { background:rgba(12,18,26,.82); border-color:rgba(180,207,234,.2); box-shadow:0 8px 24px rgba(0,0,0,.16); }
+.sg-empty-mark,.sg-step b { color:#9dc8ed; }
+.sg-login-hero { border-color:rgba(183,211,237,.22); background:radial-gradient(ellipse at 73% 80%,rgba(114,172,224,.27),transparent 46%),linear-gradient(145deg,rgba(8,12,18,.95),rgba(14,24,36,.92) 70%,rgba(29,48,68,.88)); box-shadow:0 22px 56px rgba(0,0,0,.28); }
+.sg-login-hero:before { opacity:.35; background-image:linear-gradient(rgba(183,211,237,.11) 1px,transparent 1px),linear-gradient(90deg,rgba(183,211,237,.11) 1px,transparent 1px); background-size:32px 32px; mask-image:linear-gradient(180deg,black,transparent 90%); }
+.sg-login-hero h1 { color:#eff5fc; }
+.sg-login-hero h1 span { color:#a8d0f3; }
+.sg-login-hero p,.sg-login-foot { color:#b2c0cf; }
+.sg-login-side h2 { color:#eff5fc; }
+.sg-login-side > p,.sg-login-note { color:#adbdcd; }
+.sg-login-badge { color:#c7e5ff; background:rgba(85,149,202,.16); border-color:rgba(147,204,239,.34); }
+.sg-step:nth-child(2) { animation-delay:80ms; }
+.sg-step:nth-child(3) { animation-delay:160ms; }
+div[data-testid="stButton"] > button,div[data-testid="stFormSubmitButton"] > button { color:#e7f1fb; background:rgba(15,23,33,.92); border-color:rgba(174,205,235,.3); box-shadow:0 4px 14px rgba(0,0,0,.18); }
+div[data-testid="stButton"] > button:hover,div[data-testid="stFormSubmitButton"] > button:hover { color:#fff; background:#172739; border-color:#9ac9f0; box-shadow:0 10px 25px rgba(0,0,0,.28); }
+div[data-testid="stButton"] > button[kind="primary"],div[data-testid="stFormSubmitButton"] > button[kind="primary"],button[data-testid="baseButton-primary"],div[data-testid="stFormSubmitButton"] > button { background:#5d91bd !important; border-color:#8ab9df !important; color:#fff !important; -webkit-text-fill-color:#fff !important; }
+div[data-testid="stButton"] > button[kind="primary"]:hover,div[data-testid="stFormSubmitButton"] > button[kind="primary"]:hover,button[data-testid="baseButton-primary"]:hover { background:#78a9d2 !important; border-color:#b7ddff !important; }
+div[data-testid="stTextInput"] input,div[data-testid="stTextArea"] textarea,div[data-testid="stSelectbox"] div[data-baseweb="select"] { background:rgba(7,12,18,.9); color:#eaf2fb; border-color:rgba(174,205,235,.27); }
+div[data-testid="stTextInput"] input:focus,div[data-testid="stTextArea"] textarea:focus { border-color:#8fc5f0; box-shadow:0 0 0 3px rgba(96,160,211,.2); }
+[data-testid="stMetricLabel"] { color:#a9b8c9; }
+[data-testid="stMetricValue"] { color:#edf5fc; }
+div[data-testid="stRadio"] [role="radiogroup"] label { background:rgba(12,18,26,.85); border-color:rgba(174,205,235,.22); color:#b7c5d4; }
+div[data-testid="stRadio"] [role="radiogroup"] label:has([aria-checked="true"]) { border-color:#8fc5f0; background:rgba(81,137,184,.24); color:#e7f4ff; }
+.sg-footer { border-top-color:var(--line); }
+@media (max-width:850px) { .stApp::before { background-size:32px 32px,32px 32px,100% 100%,100% 100%; } }
 </style>
 """
 
