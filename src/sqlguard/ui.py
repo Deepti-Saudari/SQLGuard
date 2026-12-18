@@ -10,6 +10,7 @@ from pathlib import Path
 import streamlit as st
 
 from . import SQLGuard
+from .access import database_target as role_scoped_target
 from .core import get_database_schema
 from .demo import create_demo_database
 
@@ -450,7 +451,7 @@ def _release_uploaded_database() -> None:
         st.session_state.pop(key, None)
 
 
-def _source_picker(database_url: str | None):
+def _source_picker(database_url: str | None, identity: str | None):
     db_target = None
     database_key = ""
     demo_path = _demo_database()
@@ -471,14 +472,21 @@ def _source_picker(database_url: str | None):
 
         if source == "Organization PostgreSQL":
             try:
-                db_target = _organization_database(database_url)
-                database_key = "postgres:" + hashlib.sha256(database_url.encode()).hexdigest()
+                db_target = role_scoped_target(
+                    _organization_database(database_url), identity,
+                    raw_role_map=_setting("SQLGUARD_USER_DATABASE_ROLES"),
+                    require_role=_enabled(_setting("SQLGUARD_REQUIRE_DATABASE_ROLE"), False),
+                )
+                database_key = "postgres:" + hashlib.sha256(f"{database_url}:{identity}".encode()).hexdigest()
                 if st.button("Test connection", use_container_width=True):
                     try:
                         schema = get_database_schema(db_target)
                         st.success(f"Connected · {len(schema.splitlines())} tables/views")
                     except Exception:
                         st.error("Connection failed. Check the host, TLS settings, and read-only permissions.")
+            except (ValueError, PermissionError) as exc:
+                st.error(str(exc))
+                st.stop()
             except Exception:
                 st.error("Connection setup failed. Check the PostgreSQL driver and server settings.")
                 st.stop()
@@ -697,7 +705,7 @@ def run() -> None:
     with st.sidebar:
         if identity:
             st.caption(f"SIGNED IN / {identity}")
-    db_target, database_key, source = _source_picker(database_url)
+    db_target, database_key, source = _source_picker(database_url, identity)
     _hero(demo_mode or source in {"Demo data", "demo"}, bool(database_url and source == "Organization PostgreSQL"))
     reviewed = st.session_state.get("review_count", 0)
     stat1, stat2, stat3 = st.columns(3)

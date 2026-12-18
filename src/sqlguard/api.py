@@ -11,6 +11,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 
+from .access import api_identity_for_token, database_role_map, database_target as role_scoped_target
 from .core import SQLGuard
 
 app = FastAPI(title="SQLGuard", description="Explainable semantic risk checks for generated SQL", version="0.1.0")
@@ -65,10 +66,30 @@ def _check_inputs(question: str, sql: str) -> None:
         raise HTTPException(status_code=413, detail="Question or SQL exceeds the input size limit")
 
 
-def _authorize(authorization: str | None) -> None:
+def _authorize(authorization: str | None) -> str | None:
+    try:
+        identity = api_identity_for_token(authorization)
+        has_role_map = bool(database_role_map())
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail="API identity or database-role configuration is invalid") from exc
+    if identity == "":
+        raise HTTPException(status_code=401, detail="Missing or invalid per-user API token")
+    if identity and not has_role_map:
+        raise HTTPException(status_code=503, detail="Per-user API tokens require a user-to-database-role map")
+    require_role = os.getenv("SQLGUARD_REQUIRE_DATABASE_ROLE", "false").strip().lower() in {"1", "true", "yes", "on"}
+    if (has_role_map or require_role) and not identity:
+        raise HTTPException(status_code=401, detail="Per-user API tokens are required when database roles are enforced")
     expected = os.getenv("SQLGUARD_API_TOKEN")
-    if expected and (not authorization or not secrets.compare_digest(authorization, f"Bearer {expected}")):
+    if expected and identity is None and (not authorization or not secrets.compare_digest(authorization, f"Bearer {expected}")):
         raise HTTPException(status_code=401, detail="Missing or invalid bearer token")
+    return identity
+
+
+def _organization_target(url: str, identity: str | None):
+    try:
+        return role_scoped_target(_organization_engine(url), identity)
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @lru_cache(maxsize=1)
@@ -115,13 +136,15 @@ def check(question: str = Form(...), sql: str = Form(...), database: UploadFile 
 @app.post("/check-connection")
 def check_connection(question: str = Form(...), sql: str = Form(...), authorization: str | None = Header(default=None)):
     """Check SQL against the centrally configured, read-only PostgreSQL source."""
-    _authorize(authorization)
+    identity = _authorize(authorization)
     _check_inputs(question, sql)
     url = os.getenv("SQLGUARD_DATABASE_URL")
     if not url:
         raise HTTPException(status_code=503, detail="No organization database is configured")
     try:
-        return SQLGuard().check(question, sql, _organization_engine(url)).to_dict()
+        return SQLGuard().check(question, sql, _organization_target(url, identity)).to_dict()
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -132,14 +155,16 @@ def check_connection(question: str = Form(...), sql: str = Form(...), authorizat
 @app.post("/generate-connection")
 def generate_connection(question: str = Form(...), authorization: str | None = Header(default=None)):
     """Generate SQL against the configured PostgreSQL schema."""
-    _authorize(authorization)
+    identity = _authorize(authorization)
     _check_inputs(question, "SELECT 1")
     url = os.getenv("SQLGUARD_DATABASE_URL")
     if not url:
         raise HTTPException(status_code=503, detail="No organization database is configured")
     try:
-        sql, report = SQLGuard().generate_sql(question, _organization_engine(url))
+        sql, report = SQLGuard().generate_sql(question, _organization_target(url, identity))
         return {"sql": sql, "report": report.to_dict()}
+    except HTTPException:
+        raise
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -147,17 +172,19 @@ def generate_connection(question: str = Form(...), authorization: str | None = H
 @app.post("/suggest-connection")
 def suggest_connection(question: str = Form(...), sql: str = Form(...), authorization: str | None = Header(default=None)):
     """Suggest a candidate edit against the configured PostgreSQL schema."""
-    _authorize(authorization)
+    identity = _authorize(authorization)
     _check_inputs(question, sql)
     url = os.getenv("SQLGUARD_DATABASE_URL")
     if not url:
         raise HTTPException(status_code=503, detail="No organization database is configured")
     try:
-        engine = _organization_engine(url)
+        engine = _organization_target(url, identity)
         guard = SQLGuard()
         report = guard.check(question, sql, engine)
         _, candidate = guard.propose_fix(report, engine)
         return {"original": report.to_dict(), "candidate": candidate.to_dict()}
+    except HTTPException:
+        raise
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:

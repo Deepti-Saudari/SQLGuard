@@ -12,6 +12,10 @@ services:
         value: "true"
       - key: SQLGUARD_REQUIRE_DATABASE
         value: "true"
+      - key: SQLGUARD_REQUIRE_DATABASE_ROLE
+        value: "true"
+      - key: SQLGUARD_USER_DATABASE_ROLES
+        sync: false
       - key: SQLGUARD_ALLOW_SQLITE_UPLOADS
         value: "false"
       - key: SQLGUARD_ALLOWED_EMAIL_DOMAINS
@@ -32,6 +36,12 @@ services:
         value: "10000"
       - key: SQLGUARD_API_TOKEN
         generateValue: true
+      - key: SQLGUARD_REQUIRE_DATABASE_ROLE
+        value: "true"
+      - key: SQLGUARD_USER_DATABASE_ROLES
+        sync: false
+      - key: SQLGUARD_API_USER_TOKENS
+        sync: false
       - key: SQLGUARD_DATABASE_URL
         sync: false
       - key: OPENAI_API_KEY
