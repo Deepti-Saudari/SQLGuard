@@ -10,7 +10,7 @@ from pathlib import Path
 import streamlit as st
 
 from . import SQLGuard
-from .access import database_target as role_scoped_target
+from .access import database_url_for_identity
 from .core import get_database_schema
 from .demo import create_demo_database
 
@@ -449,7 +449,7 @@ def _release_uploaded_database() -> None:
         st.session_state.pop(key, None)
 
 
-def _source_picker(database_url: str | None, identity: str | None):
+def _source_picker(database_url: str | None, identity: str | None, user_database_urls=None, require_user_url=False):
     db_target = None
     database_key = ""
     demo_path = _demo_database()
@@ -459,7 +459,7 @@ def _source_picker(database_url: str | None, identity: str | None):
         st.caption("SIGNAL DESK / QUERY REVIEW")
         st.divider()
         st.markdown('<span class="sg-label">Data source</span>', unsafe_allow_html=True)
-        if database_url:
+        if database_url or user_database_urls or require_user_url:
             if _enabled(_setting("SQLGUARD_ALLOW_SQLITE_UPLOADS"), False):
                 source = st.radio("Choose a source", ["Organization PostgreSQL", "Upload SQLite", "Demo data"], label_visibility="collapsed")
             else:
@@ -470,12 +470,13 @@ def _source_picker(database_url: str | None, identity: str | None):
 
         if source == "Organization PostgreSQL":
             try:
-                db_target = role_scoped_target(
-                    _organization_database(database_url), identity,
-                    raw_role_map=_setting("SQLGUARD_USER_DATABASE_ROLES"),
-                    require_role=_enabled(_setting("SQLGUARD_REQUIRE_DATABASE_ROLE"), False),
+                resolved_url = database_url_for_identity(
+                    identity, database_url,
+                    raw_user_urls=user_database_urls,
+                    require_user_url=require_user_url,
                 )
-                database_key = "postgres:" + hashlib.sha256(f"{database_url}:{identity}".encode()).hexdigest()
+                db_target = _organization_database(resolved_url)
+                database_key = "postgres:" + hashlib.sha256(f"{resolved_url}:{identity}".encode()).hexdigest()
                 if st.button("Test connection", use_container_width=True):
                     try:
                         schema = get_database_schema(db_target)
@@ -694,17 +695,19 @@ def run() -> None:
     base_url = _setting("OPENAI_BASE_URL")
     guard = _guard(api_key, model, base_url or None)
     database_url = _setting("SQLGUARD_DATABASE_URL")
+    user_database_urls = _setting("SQLGUARD_USER_DATABASE_URLS")
+    require_user_url = _enabled(_setting("SQLGUARD_REQUIRE_USER_DATABASE_URLS"), False)
     require_database = _enabled(_setting("SQLGUARD_REQUIRE_DATABASE"), False)
-    if require_database and not database_url:
-        st.error("The organization database is required but has not been configured. Ask an administrator to set SQLGUARD_DATABASE_URL.")
+    if require_database and not (database_url or user_database_urls):
+        st.error("The organization database is required but has not been configured. Ask an administrator to set SQLGUARD_DATABASE_URL or SQLGUARD_USER_DATABASE_URLS.")
         st.stop()
 
     _topbar(identity, demo_mode)
     with st.sidebar:
         if identity:
             st.caption(f"SIGNED IN / {identity}")
-    db_target, database_key, source = _source_picker(database_url, identity)
-    _hero(demo_mode or source in {"Demo data", "demo"}, bool(database_url and source == "Organization PostgreSQL"))
+    db_target, database_key, source = _source_picker(database_url, identity, user_database_urls, require_user_url)
+    _hero(demo_mode or source in {"Demo data", "demo"}, bool(source == "Organization PostgreSQL"))
     reviewed = st.session_state.get("review_count", 0)
     stat1, stat2, stat3 = st.columns(3)
     stat1.metric("Reviews this session", reviewed)

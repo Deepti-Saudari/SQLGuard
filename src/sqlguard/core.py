@@ -5,7 +5,6 @@ import sqlite3
 import time
 import json
 import os
-from contextlib import contextmanager
 import urllib.error
 import urllib.request
 from urllib.parse import quote
@@ -13,7 +12,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .access import PostgresRoleTarget
 
 try:
     import sqlglot
@@ -181,8 +179,6 @@ def _question_findings(question: str, tree: Any, schema_text: str) -> list[Findi
 
 
 def _is_engine(target: Any) -> bool:
-    if isinstance(target, PostgresRoleTarget):
-        target = target.engine
     try:
         from sqlalchemy.engine import Engine
         return isinstance(target, Engine)
@@ -193,23 +189,10 @@ def _is_engine(target: Any) -> bool:
 def database_dialect(target: Any) -> str:
     """Return the SQLGlot dialect for a SQLite path or SQLAlchemy engine."""
     if _is_engine(target):
-        engine = target.engine if isinstance(target, PostgresRoleTarget) else target
-        if engine.dialect.name != "postgresql":
+        if target.dialect.name != "postgresql":
             raise ValueError("Configured organization databases must use PostgreSQL")
         return "postgres"
     return "sqlite"
-
-
-@contextmanager
-def _readonly_engine_connection(target: Any, timeout_seconds: float = 2.0):
-    engine = target.engine if isinstance(target, PostgresRoleTarget) else target
-    with engine.connect() as conn:
-        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
-        if isinstance(target, PostgresRoleTarget):
-            role = engine.dialect.identifier_preparer.quote(target.role)
-            conn.exec_driver_sql(f"SET LOCAL ROLE {role}")
-        conn.exec_driver_sql(f"SET LOCAL statement_timeout = {int(timeout_seconds * 1000)}")
-        yield conn
 
 
 def _schema_for_target(target: Any, timeout_seconds: float = 2.0) -> str:
@@ -221,14 +204,15 @@ def _schema_for_target(target: Any, timeout_seconds: float = 2.0) -> str:
             conn.close()
     from sqlalchemy import inspect
 
-    engine = target.engine if isinstance(target, PostgresRoleTarget) else target
-    with _readonly_engine_connection(target, timeout_seconds) as conn:
+    with target.connect() as conn:
+        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        conn.exec_driver_sql(f"SET LOCAL statement_timeout = {int(timeout_seconds * 1000)}")
         inspector = inspect(conn)
         statements = []
         for name in sorted(inspector.get_table_names() + inspector.get_view_names()):
             columns = inspector.get_columns(name)
             definition = ", ".join(f"{column['name']} {column['type']}" for column in columns)
-            quoted_name = engine.dialect.identifier_preparer.quote(name)
+            quoted_name = target.dialect.identifier_preparer.quote(name)
             statements.append(f"CREATE TABLE {quoted_name} ({definition})")
         return "\n".join(statements)
 
@@ -244,7 +228,9 @@ def _execute(db_path: Any, sql: str, timeout_seconds: float, max_rows: int, dial
     conn = None
     try:
         if _is_engine(db_path):
-            with _readonly_engine_connection(db_path, timeout_seconds) as conn:
+            with db_path.connect() as conn:
+                conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+                conn.exec_driver_sql(f"SET LOCAL statement_timeout = {int(timeout_seconds * 1000)}")
                 result = conn.exec_driver_sql(sql)
                 preview.columns = list(result.keys())
                 data = result.fetchmany(max_rows + 1)

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 
-from .access import api_identity_for_token, database_role_map, database_target as role_scoped_target
+from .access import api_identity_for_token, database_url_for_identity, user_database_url_map
 from .core import SQLGuard
 
 app = FastAPI(title="SQLGuard", description="Explainable semantic risk checks for generated SQL", version="0.1.0")
@@ -69,30 +69,33 @@ def _check_inputs(question: str, sql: str) -> None:
 def _authorize(authorization: str | None) -> str | None:
     try:
         identity = api_identity_for_token(authorization)
-        has_role_map = bool(database_role_map())
+        has_user_database_urls = bool(user_database_url_map())
     except ValueError as exc:
-        raise HTTPException(status_code=503, detail="API identity or database-role configuration is invalid") from exc
+        raise HTTPException(status_code=503, detail="API identity or per-user database configuration is invalid") from exc
     if identity == "":
         raise HTTPException(status_code=401, detail="Missing or invalid per-user API token")
-    if identity and not has_role_map:
-        raise HTTPException(status_code=503, detail="Per-user API tokens require a user-to-database-role map")
-    require_role = os.getenv("SQLGUARD_REQUIRE_DATABASE_ROLE", "false").strip().lower() in {"1", "true", "yes", "on"}
-    if (has_role_map or require_role) and not identity:
-        raise HTTPException(status_code=401, detail="Per-user API tokens are required when database roles are enforced")
+    if identity and not has_user_database_urls:
+        raise HTTPException(status_code=503, detail="Per-user API tokens require a user-to-database URL map")
+    require_user_url = os.getenv("SQLGUARD_REQUIRE_USER_DATABASE_URLS", "false").strip().lower() in {"1", "true", "yes", "on"}
+    if (has_user_database_urls or require_user_url) and not identity:
+        raise HTTPException(status_code=401, detail="Per-user API tokens are required when per-user database access is enabled")
     expected = os.getenv("SQLGUARD_API_TOKEN")
     if expected and identity is None and (not authorization or not secrets.compare_digest(authorization, f"Bearer {expected}")):
         raise HTTPException(status_code=401, detail="Missing or invalid bearer token")
     return identity
 
 
-def _organization_target(url: str, identity: str | None):
+def _organization_target(url: str | None, identity: str | None):
     try:
-        return role_scoped_target(_organization_engine(url), identity)
-    except (ValueError, PermissionError) as exc:
+        resolved_url = database_url_for_identity(identity, url)
+        return _organization_engine(resolved_url)
+    except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=64)
 def _organization_engine(url: str):
     from sqlalchemy import create_engine
     from sqlalchemy.engine import make_url
@@ -139,8 +142,6 @@ def check_connection(question: str = Form(...), sql: str = Form(...), authorizat
     identity = _authorize(authorization)
     _check_inputs(question, sql)
     url = os.getenv("SQLGUARD_DATABASE_URL")
-    if not url:
-        raise HTTPException(status_code=503, detail="No organization database is configured")
     try:
         return SQLGuard().check(question, sql, _organization_target(url, identity)).to_dict()
     except HTTPException:
@@ -158,8 +159,6 @@ def generate_connection(question: str = Form(...), authorization: str | None = H
     identity = _authorize(authorization)
     _check_inputs(question, "SELECT 1")
     url = os.getenv("SQLGUARD_DATABASE_URL")
-    if not url:
-        raise HTTPException(status_code=503, detail="No organization database is configured")
     try:
         sql, report = SQLGuard().generate_sql(question, _organization_target(url, identity))
         return {"sql": sql, "report": report.to_dict()}
@@ -175,8 +174,6 @@ def suggest_connection(question: str = Form(...), sql: str = Form(...), authoriz
     identity = _authorize(authorization)
     _check_inputs(question, sql)
     url = os.getenv("SQLGUARD_DATABASE_URL")
-    if not url:
-        raise HTTPException(status_code=503, detail="No organization database is configured")
     try:
         engine = _organization_target(url, identity)
         guard = SQLGuard()
