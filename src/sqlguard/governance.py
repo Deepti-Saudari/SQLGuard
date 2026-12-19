@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -226,6 +227,31 @@ class GovernanceStore:
                     sql_sha256 TEXT,
                     details_json TEXT NOT NULL DEFAULT '{}',
                     occurred_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS auth_accounts (
+                    account_id TEXT PRIMARY KEY,
+                    email TEXT NOT NULL UNIQUE,
+                    display_name TEXT NOT NULL DEFAULT '',
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'analyst',
+                    workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    failed_attempts INTEGER NOT NULL DEFAULT 0,
+                    locked_until TEXT,
+                    created_at TEXT NOT NULL,
+                    last_login_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS auth_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    session_hash TEXT NOT NULL UNIQUE,
+                    account_id TEXT NOT NULL REFERENCES auth_accounts(account_id) ON DELETE CASCADE,
+                    email TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    workspace_id TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    revoked INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
                 );
             """)
             now = datetime.now(timezone.utc).isoformat()
@@ -571,3 +597,210 @@ class GovernanceStore:
             c2 = conn.execute("DELETE FROM audit_events WHERE workspace_id=? AND occurred_at < ?", (workspace_id, cutoff)).rowcount
             conn.commit()
             return int(c1 + c2)
+
+    @staticmethod
+    def _hash_password(password: str) -> str:
+        salt = secrets.token_bytes(16)
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 210_000)
+        return f"pbkdf2_sha256$210000${salt.hex()}${digest.hex()}"
+
+    @staticmethod
+    def _verify_password(password: str, stored_hash: str) -> bool:
+        try:
+            algo, iters_s, salt_hex, hash_hex = stored_hash.split("$", 3)
+            if algo != "pbkdf2_sha256":
+                return False
+            salt = bytes.fromhex(salt_hex)
+            expected = bytes.fromhex(hash_hex)
+            computed = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, int(iters_s))
+            return hmac.compare_digest(computed, expected)
+        except Exception:
+            return False
+
+    def _mint_session(self, conn: sqlite3.Connection, account: sqlite3.Row, *, remember_hours: int = 24) -> dict[str, Any]:
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        sid = f"ses_{uuid.uuid4().hex[:12]}"
+        now = datetime.now(timezone.utc)
+        expires = (now + timedelta(hours=max(1, remember_hours))).isoformat()
+        conn.execute(
+            """
+            INSERT INTO auth_sessions (session_id, session_hash, account_id, email, display_name, role, workspace_id, expires_at, revoked, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            """,
+            (
+                sid, token_hash, account["account_id"], account["email"],
+                account["display_name"], account["role"], account["workspace_id"],
+                expires, now.isoformat(),
+            ),
+        )
+        return {
+            "session_token": raw_token,
+            "session_id": sid,
+            "account_id": account["account_id"],
+            "email": account["email"],
+            "display_name": account["display_name"],
+            "role": account["role"],
+            "workspace_id": account["workspace_id"],
+            "expires_at": expires,
+        }
+
+    def register_account(
+        self,
+        email: str,
+        password: str,
+        *,
+        display_name: str = "",
+        workspace_id: str = "ws_default",
+        role: str | None = None,
+    ) -> dict[str, Any]:
+        norm_email = (email or "").strip().lower()
+        if "@" not in norm_email or "." not in norm_email.split("@", 1)[-1]:
+            raise ValueError("Please enter a valid work email address.")
+        if len(password or "") < 8:
+            raise ValueError("Password must be at least 8 characters long.")
+        clean_name = (display_name or norm_email.split("@", 1)[0]).strip()[:120]
+        pw_hash = self._hash_password(password)
+        aid = f"acc_{uuid.uuid4().hex[:12]}"
+        now = datetime.now(timezone.utc).isoformat()
+
+        with self._connect() as conn:
+            if conn.execute("SELECT 1 FROM auth_accounts WHERE email=?", (norm_email,)).fetchone():
+                raise ValueError("An account with this email already exists. Please sign in instead.")
+            existing_count = conn.execute("SELECT COUNT(*) FROM auth_accounts").fetchone()[0]
+            assigned_role = role or ("admin" if existing_count == 0 else "analyst")
+            if assigned_role not in ROLES_PERMISSIONS:
+                raise ValueError(f"Invalid role: {assigned_role}")
+            conn.execute(
+                """
+                INSERT INTO auth_accounts (account_id, email, display_name, password_hash, role, workspace_id, active, failed_attempts, created_at, last_login_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
+                """,
+                (aid, norm_email, clean_name, pw_hash, assigned_role, workspace_id, now, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO users (user_id, org_id, workspace_id, email, role, active, created_at)
+                VALUES (?, 'org_default', ?, ?, ?, 1, ?)
+                ON CONFLICT (workspace_id, email) DO UPDATE SET role=excluded.role, active=1
+                """,
+                (f"usr_{uuid.uuid4().hex[:12]}", workspace_id, norm_email, assigned_role, now),
+            )
+            account_row = conn.execute("SELECT * FROM auth_accounts WHERE account_id=?", (aid,)).fetchone()
+            session_info = self._mint_session(conn, account_row)
+            conn.commit()
+
+        self.record_audit_event(
+            workspace_id=workspace_id,
+            actor=norm_email,
+            event_type="account.register",
+            outcome="success",
+            resource=aid,
+            details={"role": assigned_role},
+        )
+        return session_info
+
+    def authenticate_account(self, email: str, password: str, *, remember_hours: int = 24) -> dict[str, Any]:
+        norm_email = (email or "").strip().lower()
+        now = datetime.now(timezone.utc)
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM auth_accounts WHERE email=?", (norm_email,)).fetchone()
+            if not row:
+                raise AuthorizationError("Invalid email or password.", code="invalid_credentials")
+            if not row["active"]:
+                raise AuthorizationError("This account has been deactivated by an administrator.", code="account_inactive")
+            if row["locked_until"]:
+                locked_dt = datetime.fromisoformat(row["locked_until"])
+                if now < locked_dt:
+                    raise AuthorizationError("Account temporarily locked due to repeated failed sign-in attempts. Try again in a few minutes.", code="account_locked")
+            if not self._verify_password(password or "", row["password_hash"]):
+                fails = int(row["failed_attempts"]) + 1
+                locked_until = (now + timedelta(minutes=5)).isoformat() if fails >= 5 else None
+                conn.execute(
+                    "UPDATE auth_accounts SET failed_attempts=?, locked_until=? WHERE account_id=?",
+                    (0 if locked_until else fails, locked_until, row["account_id"]),
+                )
+                conn.commit()
+                self.record_audit_event(
+                    workspace_id=row["workspace_id"],
+                    actor=norm_email,
+                    event_type="auth.login",
+                    outcome="denied",
+                    resource=row["account_id"],
+                    details={"reason": "invalid_password", "locked": bool(locked_until)},
+                )
+                raise AuthorizationError("Invalid email or password.", code="invalid_credentials")
+
+            conn.execute(
+                "UPDATE auth_accounts SET failed_attempts=0, locked_until=NULL, last_login_at=? WHERE account_id=?",
+                (now.isoformat(), row["account_id"]),
+            )
+            session_info = self._mint_session(conn, row, remember_hours=remember_hours)
+            conn.commit()
+
+        self.record_audit_event(
+            workspace_id=row["workspace_id"],
+            actor=norm_email,
+            event_type="auth.login",
+            outcome="success",
+            resource=row["account_id"],
+        )
+        return session_info
+
+    def validate_session(self, session_token: str | None) -> dict[str, Any] | None:
+        if not session_token:
+            return None
+        token_hash = hashlib.sha256(session_token.encode("utf-8")).hexdigest()
+        now = datetime.now(timezone.utc)
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT s.*, a.active AS account_active
+                FROM auth_sessions s
+                JOIN auth_accounts a ON a.account_id = s.account_id
+                WHERE s.session_hash=?
+                """,
+                (token_hash,),
+            ).fetchone()
+            if not row or row["revoked"] or not row["account_active"]:
+                return None
+            if now >= datetime.fromisoformat(row["expires_at"]):
+                return None
+            return dict(row)
+
+    def revoke_session(self, session_token: str | None) -> bool:
+        if not session_token:
+            return False
+        token_hash = hashlib.sha256(session_token.encode("utf-8")).hexdigest()
+        with self._connect() as conn:
+            row = conn.execute("SELECT workspace_id, email, session_id FROM auth_sessions WHERE session_hash=?", (token_hash,)).fetchone()
+            cur = conn.execute("UPDATE auth_sessions SET revoked=1 WHERE session_hash=?", (token_hash,))
+            conn.commit()
+        if row:
+            self.record_audit_event(
+                workspace_id=row["workspace_id"],
+                actor=row["email"],
+                event_type="auth.logout",
+                outcome="success",
+                resource=row["session_id"],
+            )
+        return cur.rowcount > 0
+
+    def change_password(self, email: str, current_password: str, new_password: str) -> None:
+        norm_email = (email or "").strip().lower()
+        if len(new_password or "") < 8:
+            raise ValueError("New password must be at least 8 characters long.")
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM auth_accounts WHERE email=?", (norm_email,)).fetchone()
+            if not row or not self._verify_password(current_password or "", row["password_hash"]):
+                raise AuthorizationError("Current password is incorrect.", code="invalid_credentials")
+            new_hash = self._hash_password(new_password)
+            conn.execute("UPDATE auth_accounts SET password_hash=? WHERE account_id=?", (new_hash, row["account_id"]))
+            conn.commit()
+        self.record_audit_event(
+            workspace_id=row["workspace_id"],
+            actor=norm_email,
+            event_type="account.password_change",
+            outcome="success",
+            resource=row["account_id"],
+        )

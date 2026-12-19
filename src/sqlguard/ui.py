@@ -112,8 +112,10 @@ STYLE = """
 
 [data-testid="stAppViewContainer"], [data-testid="stMain"], section.main { background: transparent !important; }
 [data-testid="stHeader"] { background: transparent !important; backdrop-filter: none !important; pointer-events: none; }
-[data-testid="stHeader"] button { pointer-events: auto; }
-[data-testid="stToolbar"], #MainMenu, footer { visibility: hidden; }
+[data-testid="stHeader"] button, [data-testid="stToolbar"], [data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapseButton"] {
+  visibility: visible !important; pointer-events: auto !important;
+}
+[data-testid="stAppDeployButton"], #MainMenu, footer { visibility: hidden; }
 .block-container, [data-testid="stMainBlockContainer"] { max-width: 1440px; padding: 4.5rem 2.2rem 2.8rem !important; position: relative; z-index: 1; }
 
 [data-testid="stSidebar"] {
@@ -835,14 +837,25 @@ def _enter_demo() -> None:
     st.session_state["sqlguard_demo_access"] = True
 
 
-def _leave_demo() -> None:
+def _clear_workspace_session() -> None:
     _release_uploaded_database()
+    token = st.session_state.pop("sqlguard_session_token", None)
+    if token:
+        try:
+            _gov_store().revoke_session(token)
+        except Exception:
+            pass
     st.session_state["sqlguard_demo_access"] = False
     for key in (
         "last_report", "candidate", "last_question", "last_sql", "last_database_key",
-        "review_count", "question_input", "sql_input", "scenario_loaded_message", "review_history",
+        "review_count", "question_input", "sql_input", "scenario_loaded_message",
+        "review_history", "sqlguard_identity", "sqlguard_user_role", "sqlguard_display_name",
     ):
         st.session_state.pop(key, None)
+
+
+def _leave_demo() -> None:
+    _clear_workspace_session()
 
 
 def _login_screen(auth_config) -> None:
@@ -855,27 +868,69 @@ def _login_screen(auth_config) -> None:
       </div>
     </div>
     """, unsafe_allow_html=True)
-    left, right = st.columns([1.22, 0.78], gap="large", vertical_alignment="center")
+    left, right = st.columns([1.15, 0.85], gap="large", vertical_alignment="top")
     with left:
         _hero_widget("SEMANTIC SQL INSPECTOR", "XGBOOST + SELECTIVE LLM", compact=True)
     with right:
         st.markdown(
             '<div class="sg-login-card">'
             '<span class="sg-label">WORKSPACE ACCESS</span>'
-            '<h2 style="margin:0.2rem 0 0.45rem;">Enter SQLGuard Signal Desk</h2>'
-            '<p style="font-size:0.88rem;line-height:1.58;margin-bottom:1.1rem;">'
-            'Inspect AI-written SQL against live schemas, detect silent semantic errors, and preview side-by-side fixes before queries hit production reports.'
+            '<h2 style="margin:0.2rem 0 0.45rem;">Sign in to SQLGuard</h2>'
+            '<p style="font-size:0.88rem;line-height:1.58;margin-bottom:0.4rem;">'
+            'Inspect AI-written SQL against live schemas, enforce policies, and store workspace validation & audit history securely.'
             '</p></div>',
             unsafe_allow_html=True,
         )
         if auth_config:
             st.button("Continue with organization SSO  →", type="primary", use_container_width=True, on_click=st.login, key="sso_login")
-            st.markdown('<div class="sg-login-note">Identity is verified by your organization OIDC provider. SQLGuard never stores a separate password.</div>', unsafe_allow_html=True)
+            st.markdown('<div class="sg-login-note">Identity is verified by your organization OIDC provider. SQLGuard never stores a separate SSO password.</div>', unsafe_allow_html=True)
         elif _enabled(_setting("SQLGUARD_REQUIRE_AUTH"), False):
-            st.error("Organization sign-in is required, but OIDC has not been configured. Add the auth section from the secrets template.")
+            st.error("Organization OIDC sign-in is required, but `[auth]` has not been configured in Streamlit secrets.")
         else:
-            st.button("Launch Interactive Workspace  →", type="primary", use_container_width=True, on_click=_enter_demo, key="demo_login")
-            st.markdown('<div class="sg-login-note">Includes a synthetic e-commerce & support SQLite sandbox, or upload any SQLite file up to 50 MiB.</div>', unsafe_allow_html=True)
+            store = _gov_store()
+            tab_in, tab_up = st.tabs(["Sign In", "Create Account"])
+            with tab_in:
+                with st.form("local_login_form", border=False):
+                    login_email = st.text_input("Work Email", placeholder="you@company.com", key="login_email_input")
+                    login_pw = st.text_input("Password", type="password", placeholder="Enter your password", key="login_pw_input")
+                    remember = st.checkbox("Keep me signed in (24 hours)", value=True)
+                    sign_in_btn = st.form_submit_button("Sign In  →", type="primary", use_container_width=True)
+                if sign_in_btn:
+                    try:
+                        sess = store.authenticate_account(login_email, login_pw, remember_hours=24 if remember else 4)
+                        st.session_state["sqlguard_session_token"] = sess["session_token"]
+                        st.session_state["sqlguard_identity"] = sess["email"]
+                        st.session_state["sqlguard_user_role"] = sess["role"]
+                        st.session_state["sqlguard_display_name"] = sess["display_name"]
+                        st.session_state["active_workspace_id"] = sess["workspace_id"]
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+            with tab_up:
+                with st.form("local_signup_form", border=False):
+                    reg_name = st.text_input("Full Name", placeholder="Ada Lovelace", key="reg_name_input")
+                    reg_email = st.text_input("Work Email", placeholder="you@company.com", key="reg_email_input")
+                    reg_pw = st.text_input("Password (min 8 characters)", type="password", placeholder="Create a strong password", key="reg_pw_input")
+                    reg_pw2 = st.text_input("Confirm Password", type="password", placeholder="Re-enter password", key="reg_pw2_input")
+                    sign_up_btn = st.form_submit_button("Create Account  →", type="primary", use_container_width=True)
+                if sign_up_btn:
+                    if reg_pw != reg_pw2:
+                        st.error("Passwords do not match.")
+                    else:
+                        try:
+                            sess = store.register_account(reg_email, reg_pw, display_name=reg_name)
+                            st.session_state["sqlguard_session_token"] = sess["session_token"]
+                            st.session_state["sqlguard_identity"] = sess["email"]
+                            st.session_state["sqlguard_user_role"] = sess["role"]
+                            st.session_state["sqlguard_display_name"] = sess["display_name"]
+                            st.session_state["active_workspace_id"] = sess["workspace_id"]
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(str(exc))
+
+            st.divider()
+            st.button("Explore Demo Sandbox without account  →", use_container_width=True, on_click=_enter_demo, key="demo_login")
+            st.markdown('<div class="sg-login-note">Credentials use salted PBKDF2-HMAC-SHA256 hashes (210,000 iterations) with server-side session tokens and brute-force lockout.</div>', unsafe_allow_html=True)
     st.markdown('<div class="sg-footer"><span>SQLGUARD / SEMANTIC SQL FIREWALL</span><span>READ-ONLY EXECUTION · CALIBRATED ML + SELECTIVE LLM</span></div>', unsafe_allow_html=True)
 
 
@@ -952,6 +1007,17 @@ def _identity_gate() -> tuple[bool, str | None]:
         _audit_once("identity.access", "success", str(identity or ""), "authenticated")
         st.session_state["sqlguard_identity"] = str(identity or "")
         return False, str(identity) if identity else None
+
+    session_token = st.session_state.get("sqlguard_session_token")
+    if session_token:
+        session = _gov_store().validate_session(session_token)
+        if session:
+            st.session_state["sqlguard_identity"] = session["email"]
+            st.session_state["sqlguard_user_role"] = session["role"]
+            st.session_state["sqlguard_display_name"] = session["display_name"]
+            return False, session["email"]
+        _clear_workspace_session()
+
     if not st.session_state.get("sqlguard_demo_access"):
         _login_screen(None)
         st.stop()
@@ -959,14 +1025,17 @@ def _identity_gate() -> tuple[bool, str | None]:
 
 
 def _topbar(identity: str | None, demo_mode: bool, guard: SQLGuard) -> None:
-    label = "DEMO SANDBOX" if demo_mode else "ORGANIZATION"
+    label = "DEMO SANDBOX" if demo_mode else ("SIGNED IN" if st.session_state.get("sqlguard_session_token") else "ORGANIZATION")
     model_pill = f"ML: {guard.model_type.upper()}" if guard.model_type else "HEURISTIC ENGINE"
+    role = st.session_state.get("sqlguard_user_role")
+    role_pill = f"<span class='sg-pill'>{html.escape(str(role).upper())}</span>" if role and not demo_mode else ""
     safe_identity = html.escape(identity or "Analyst")
     st.markdown(f"""
     <div class="sg-topbar">
       <div class="sg-brand">{SHIELD}<span class="sg-brand-name">SQLGuard<span class="sg-brand-tag">SIGNAL DESK</span></span></div>
       <div class="sg-top-right">
         <span class="sg-pill">{safe_identity}</span>
+        {role_pill}
         <span class="sg-pill ml">{html.escape(model_pill)}</span>
         <span class="sg-pill live"><span class="sg-dot"></span>{label}</span>
       </div>
@@ -1102,14 +1171,24 @@ def _source_picker(database_url: str | None, identity: str | None, user_database
             "<div class='sg-login-note'>◉ Single SELECT only<br>◉ Read-only transaction lock<br>◉ Statement timeout & row cap</div>",
             unsafe_allow_html=True,
         )
+        if st.session_state.get("sqlguard_session_token") and identity:
+            with st.expander("Account security"):
+                with st.form("change_pw_form", border=False):
+                    cur_pw = st.text_input("Current password", type="password", key="chg_cur_pw")
+                    new_pw = st.text_input("New password", type="password", key="chg_new_pw")
+                    if st.form_submit_button("Update Password", use_container_width=True):
+                        try:
+                            store.change_password(identity, cur_pw, new_pw)
+                            st.success("Password updated.")
+                        except Exception as exc:
+                            st.error(str(exc))
+
         if st.button("Sign out", use_container_width=True, key="sign_out"):
-            if st.session_state.get("sqlguard_demo_access"):
-                _leave_demo()
+            if st.session_state.get("sqlguard_demo_access") or st.session_state.get("sqlguard_session_token"):
+                _clear_workspace_session()
                 st.rerun()
             else:
-                _release_uploaded_database()
-                for key in ("last_report", "candidate", "last_question", "last_sql", "last_database_key", "review_count", "question_input", "sql_input", "review_history"):
-                    st.session_state.pop(key, None)
+                _clear_workspace_session()
                 st.logout()
     if source != "Upload SQLite":
         _release_uploaded_database()
@@ -1765,7 +1844,7 @@ def _footer(demo_mode: bool) -> None:
 
 
 def run() -> None:
-    st.set_page_config(page_title="SQLGuard · Semantic SQL Firewall", page_icon="🛡️", layout="wide", initial_sidebar_state="auto")
+    st.set_page_config(page_title="SQLGuard · Semantic SQL Firewall", page_icon="🛡️", layout="wide", initial_sidebar_state="expanded")
     st.markdown(STYLE, unsafe_allow_html=True)
     if "_pending_nav" in st.session_state:
         st.session_state["workspace_section"] = st.session_state.pop("_pending_nav")
