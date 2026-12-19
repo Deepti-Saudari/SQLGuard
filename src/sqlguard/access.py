@@ -115,8 +115,9 @@ def api_identity_for_token(authorization: str | None, raw_token_map: Any = None)
     if any("@" not in identity or len(token) < 32 for identity, token in token_map.items()):
         raise ValueError("SQLGUARD_API_USER_TOKENS must map email addresses to tokens of at least 32 characters")
     import secrets
+    from .security import extract_bearer_token
 
-    supplied = authorization.removeprefix("Bearer ") if authorization else ""
+    supplied = extract_bearer_token(authorization)
     for identity, expected in token_map.items():
         if secrets.compare_digest(supplied, expected):
             return identity

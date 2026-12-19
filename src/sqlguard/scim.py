@@ -41,10 +41,12 @@ def _raise_duplicate_if_integrity_error(exc: Exception, detail: str) -> None:
 
 
 def _authorize(authorization: str | None = Header(default=None)) -> None:
+    from .security import extract_bearer_token
+
     expected = os.getenv("SQLGUARD_SCIM_TOKEN", "")
     if not expected:
         _error(503, "SCIM provisioning is not configured")
-    supplied = authorization.removeprefix("Bearer ") if authorization else ""
+    supplied = extract_bearer_token(authorization)
     if not secrets.compare_digest(supplied, expected):
         _error(401, "A valid SCIM bearer token is required")
 

@@ -1,15 +1,123 @@
 {
   "selected": "xgboost",
+  "version": "2.0.0-xgboost-8fe5adc4",
   "models": {
     "xgboost": {
       "model_type": "xgboost",
+      "calibrated": true,
       "folds": 5,
-      "precision": 0.8452,
-      "recall": 0.8875,
-      "f1": 0.8659,
-      "roc_auc": 0.9252,
-      "brier_score": 0.1158,
-      "uncertain_band_rate": 0.0979
+      "precision": 0.8252,
+      "recall": 0.9341,
+      "f1": 0.8763,
+      "fpr": 0.2571,
+      "fnr": 0.0659,
+      "roc_auc": 0.9261,
+      "brier_score": 0.1017,
+      "uncertain_band_rate": 0.118
     }
+  },
+  "error_analysis": {
+    "false_positives": 18,
+    "false_negatives": 6,
+    "fp_samples": [
+      {
+        "database_id": "ecommerce",
+        "category": "correct",
+        "prob": 0.537,
+        "question": "How many orders were placed by customers from India in 2025?"
+      },
+      {
+        "database_id": "ecommerce",
+        "category": "missing_status",
+        "prob": 0.799,
+        "question": "List all shipped orders with amount over 100."
+      },
+      {
+        "database_id": "saas_billing",
+        "category": "missing_time",
+        "prob": 0.878,
+        "question": "What is the average invoice total in 2025?"
+      },
+      {
+        "database_id": "healthcare",
+        "category": "correct",
+        "prob": 0.598,
+        "question": "How many distinct patients had an appointment in 2025?"
+      },
+      {
+        "database_id": "hr_payroll",
+        "category": "missing_location",
+        "prob": 0.553,
+        "question": "How many distinct employees from India received a bonus in 2025?"
+      },
+      {
+        "database_id": "university",
+        "category": "correct",
+        "prob": 0.738,
+        "question": "Show the top 2 students by highest grade."
+      },
+      {
+        "database_id": "logistics",
+        "category": "missing_location",
+        "prob": 0.789,
+        "question": "How many shipped shipments came from warehouses in India in 2025?"
+      },
+      {
+        "database_id": "logistics",
+        "category": "missing_time",
+        "prob": 0.674,
+        "question": "How many shipped shipments came from warehouses in India in 2025?"
+      },
+      {
+        "database_id": "banking",
+        "category": "missing_location",
+        "prob": 0.562,
+        "question": "How many distinct accounts in India had completed transactions in 2025?"
+      },
+      {
+        "database_id": "banking",
+        "category": "missing_status",
+        "prob": 0.806,
+        "question": "List completed transactions over 500."
+      }
+    ],
+    "fn_samples": [
+      {
+        "database_id": "ecommerce",
+        "category": "missing_location",
+        "prob": 0.407,
+        "question": "How many distinct customers from India placed an order in 2025?"
+      },
+      {
+        "database_id": "ecommerce",
+        "category": "year_mismatch",
+        "prob": 0.349,
+        "question": "How many distinct customers from India placed an order in 2025?"
+      },
+      {
+        "database_id": "ecommerce",
+        "category": "wrong_agg",
+        "prob": 0.099,
+        "question": "Show total order amount by customer country."
+      },
+      {
+        "database_id": "ecommerce",
+        "category": "wrong_literal",
+        "prob": 0.267,
+        "question": "List all shipped orders with amount over 100."
+      },
+      {
+        "database_id": "saas_billing",
+        "category": "missing_distinct",
+        "prob": 0.453,
+        "question": "List distinct companies with paid invoices over 300."
+      },
+      {
+        "database_id": "crm_support",
+        "category": "missing_time",
+        "prob": 0.498,
+        "question": "What is the total number of tickets opened in 2025?"
+      }
+    ]
   }
 }

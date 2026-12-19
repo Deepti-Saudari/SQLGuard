@@ -1,0 +1,54 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: sqlguard_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in environment or .env}
+      POSTGRES_DB: sqlguard_control
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./examples/scim_schema.sql:/docker-entrypoint-initdb.d/01_scim.sql:ro
+      - ./examples/audit_schema.sql:/docker-entrypoint-initdb.d/02_audit.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sqlguard_admin -d sqlguard_control"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  sqlguard-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:10000"
+    environment:
+      PORT: "10000"
+      SQLGUARD_API_REQUIRE_AUTH: "true"
+      SQLGUARD_API_TOKEN: ${SQLGUARD_API_TOKEN:?Set SQLGUARD_API_TOKEN}
+      SQLGUARD_DATA_DIR: /var/lib/sqlguard
+      SQLGUARD_LOG_JSON: "true"
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    volumes:
+      - sqlguard_runtime:/var/lib/sqlguard
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  sqlguard-ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.streamlit
+    ports:
+      - "8501:10000"
+    environment:
+      PORT: "10000"
+      SQLGUARD_DATA_DIR: /var/lib/sqlguard
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    volumes:
+      - sqlguard_runtime:/var/lib/sqlguard
+    depends_on:
+      - sqlguard-api
+
+volumes:
+  pg_data:
+  sqlguard_runtime:

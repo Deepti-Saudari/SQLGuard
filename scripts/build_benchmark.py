@@ -532,6 +532,76 @@ SCHEMAS_AND_CASES: dict[str, dict] = {
              ]),
         ],
     },
+    "retail_pos": {
+        "ddl": """
+            CREATE TABLE stores (id INTEGER PRIMARY KEY, city TEXT, country TEXT);
+            CREATE TABLE cashiers (id INTEGER PRIMARY KEY, name TEXT, store_id INTEGER);
+            CREATE TABLE receipts (id INTEGER PRIMARY KEY, store_id INTEGER, cashier_id INTEGER, sale_date TEXT, total REAL, payment_method TEXT);
+
+            INSERT INTO stores VALUES (1,'Mumbai','India'),(2,'Austin','United States'),(3,'Toronto','Canada');
+            INSERT INTO cashiers VALUES (1,'Neha',1),(2,'Omar',2),(3,'Claire',3);
+            INSERT INTO receipts VALUES
+            (1,1,1,'2025-01-12',140.0,'card'),(2,1,1,'2025-03-04',85.0,'cash'),
+            (3,2,2,'2025-04-09',210.0,'card'),(4,3,3,'2024-11-22',95.0,'card');
+        """,
+        "cases": [
+            ("Rank stores by total 2025 sales.",
+             "SELECT s.city, SUM(r.total) AS sales, RANK() OVER (ORDER BY SUM(r.total) DESC) AS rnk FROM stores s JOIN receipts r ON s.id = r.store_id WHERE r.sale_date LIKE '2025%' GROUP BY s.city",
+             [
+                 ("SELECT s.city, SUM(r.total) AS sales, RANK() OVER (ORDER BY SUM(r.total) DESC) AS rnk FROM stores s JOIN receipts r ON s.id = r.store_id WHERE r.sale_date >= '2025-01-01' AND r.sale_date < '2026-01-01' GROUP BY s.city", "correct"),
+                 ("SELECT s.city, SUM(r.total) AS sales FROM stores s CROSS JOIN receipts r WHERE r.sale_date LIKE '2025%' GROUP BY s.city", "cartesian_join"),
+                 ("SELECT id, r.total FROM stores s JOIN receipts r ON s.id = r.store_id", "ambiguous_column"),
+             ]),
+            ("How many receipts were paid in 2025 in India?",
+             "SELECT COUNT(*) FROM receipts r JOIN stores s ON r.store_id = s.id WHERE s.country = 'India' AND r.sale_date LIKE '2025%'",
+             [
+                 ("SELECT COUNT(*) FROM receipts r JOIN stores s ON r.store_id = s.id WHERE s.country = 'India' AND r.sale_date >= '2025-01-01' AND r.sale_date < '2026-01-01'", "correct"),
+                 ("SELECT COUNT(*) FROM receipts r JOIN stores s ON r.store_id = s.id WHERE r.sale_date LIKE '2025%'", "missing_location"),
+                 ("SELECT COUNT(*) FROM receipts r JOIN stores s ON r.store_id = s.id WHERE s.country = 'India'", "missing_time"),
+             ]),
+            ("Show receipts with total over 100.",
+             "SELECT id, total FROM receipts WHERE total > 100",
+             [
+                 ("WITH hi AS (SELECT id, total FROM receipts WHERE total > 100) SELECT id, total FROM hi", "correct"),
+                 ("SELECT id, nonexistent_col FROM receipts WHERE total > 100", "unknown_column"),
+                 ("SELECT id, total FROM receipts", "missing_threshold"),
+             ]),
+        ],
+    },
+    "telecom_usage": {
+        "ddl": """
+            CREATE TABLE subscribers (id INTEGER PRIMARY KEY, name TEXT, country TEXT, plan TEXT);
+            CREATE TABLE call_records (id INTEGER PRIMARY KEY, sub_id INTEGER, call_date TEXT, minutes INTEGER, status TEXT);
+
+            INSERT INTO subscribers VALUES (1,'Ritu','India','unlimited'),(2,'Karan','India','basic'),(3,'Zoe','Canada','unlimited');
+            INSERT INTO call_records VALUES
+            (1,1,'2025-01-05',35,'completed'),(2,1,'2025-02-10',50,'completed'),
+            (3,2,'2025-03-11',12,'failed'),(4,3,'2024-12-19',25,'completed');
+        """,
+        "cases": [
+            ("How many distinct subscribers from India had completed calls in 2025?",
+             "SELECT COUNT(DISTINCT s.id) FROM subscribers s JOIN call_records c ON s.id = c.sub_id WHERE s.country = 'India' AND c.status = 'completed' AND c.call_date LIKE '2025%'",
+             [
+                 ("SELECT COUNT(DISTINCT s.id) FROM subscribers s JOIN call_records c ON s.id = c.sub_id WHERE s.country = 'India' AND c.status = 'completed' AND c.call_date >= '2025-01-01' AND c.call_date < '2026-01-01'", "correct"),
+                 ("SELECT COUNT(*) FROM subscribers s JOIN call_records c ON s.id = c.sub_id WHERE s.country = 'India' AND c.status = 'completed'", "join_fanout_missing_time"),
+                 ("SELECT COUNT(DISTINCT s.id) FROM subscribers s JOIN call_records c ON s.id = c.sub_id WHERE s.country = 'India' AND c.call_date LIKE '2025%'", "missing_status"),
+             ]),
+            ("Show average call minutes per subscriber plan.",
+             "SELECT s.plan, AVG(c.minutes) FROM subscribers s JOIN call_records c ON s.id = c.sub_id GROUP BY s.plan",
+             [
+                 ("SELECT s.plan, AVG(c.minutes) FROM subscribers s JOIN call_records c ON s.id = c.sub_id GROUP BY s.plan", "correct"),
+                 ("SELECT s.plan, AVG(c.minutes) FROM subscribers s JOIN call_records c ON s.id = c.sub_id", "unaggregated_select"),
+                 ("SELECT s.plan, SUM(c.minutes) FROM subscribers s JOIN call_records c ON s.id = c.sub_id GROUP BY s.plan", "agg_mismatch"),
+             ]),
+            ("Show the top 2 longest completed calls.",
+             "SELECT id, minutes FROM call_records WHERE status = 'completed' ORDER BY minutes DESC LIMIT 2",
+             [
+                 ("SELECT id, minutes FROM call_records WHERE status = 'completed' ORDER BY minutes DESC LIMIT 2", "correct"),
+                 ("SELECT id, minutes FROM call_records WHERE status = 'completed' ORDER BY minutes DESC", "missing_limit"),
+                 ("SELECT id, minutes FROM call_records WHERE status = 'completed' ORDER BY minutes ASC LIMIT 2", "order_direction"),
+             ]),
+        ],
+    },
 }
 
 

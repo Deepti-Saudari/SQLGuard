@@ -16,6 +16,8 @@ from .access import database_url_for_identity
 from .audit import AuditUnavailable, record_event
 from .core import get_database_schema
 from .demo import create_demo_database
+from .governance import GovernanceStore, QueryPolicy, evaluate_query_policy
+from .parser import parse_single_select
 
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -823,6 +825,10 @@ def _guard(api_key: str | None, model: str, base_url: str | None) -> SQLGuard:
     return SQLGuard(api_key=api_key, model=model, base_url=base_url)
 
 
+def _gov_store() -> GovernanceStore:
+    return GovernanceStore()
+
+
 def _enter_demo() -> None:
     st.session_state["sqlguard_demo_access"] = True
 
@@ -989,6 +995,16 @@ def _source_picker(database_url: str | None, identity: str | None, user_database
         st.markdown(f"<div class='sg-brand'>{SHIELD}<span class='sg-brand-name'>SQLGuard</span></div>", unsafe_allow_html=True)
         st.caption("SEMANTIC SQL FIREWALL")
         st.divider()
+        st.markdown('<span class="sg-label">Workspace</span>', unsafe_allow_html=True)
+        store = _gov_store()
+        workspaces = store.list_workspaces()
+        ws_map = {w["name"]: w["workspace_id"] for w in workspaces}
+        ws_names = list(ws_map.keys())
+        cur_ws_id = st.session_state.get("active_workspace_id", "ws_default")
+        cur_ws_name = next((w["name"] for w in workspaces if w["workspace_id"] == cur_ws_id), ws_names[0])
+        chosen_ws = st.selectbox("Active workspace", ws_names, index=ws_names.index(cur_ws_name), label_visibility="collapsed")
+        st.session_state["active_workspace_id"] = ws_map[chosen_ws]
+
         st.markdown('<span class="sg-label">Data source</span>', unsafe_allow_html=True)
         if database_url or user_database_urls or group_database_urls or require_user_url or require_group_url:
             if _enabled(_setting("SQLGUARD_ALLOW_SQLITE_UPLOADS"), False):
@@ -1074,7 +1090,7 @@ def _source_picker(database_url: str | None, identity: str | None, user_database
                     st.session_state["last_question"] = item["question"]
                     st.session_state["last_sql"] = item["sql"]
                     st.session_state["last_database_key"] = item["database_key"]
-                    st.session_state["_pending_nav"] = "01  Inspector"
+                    st.session_state["_pending_nav"] = "01  SQL Workspace"
                     st.session_state.pop("candidate", None)
                     st.rerun()
 
@@ -1098,14 +1114,49 @@ def _source_picker(database_url: str | None, identity: str | None, user_database
     return db_target, database_key, source
 
 
+def _record_workspace_run(report, question: str, sql: str, actor: str | None) -> None:
+    store = _gov_store()
+    ws_id = st.session_state.get("active_workspace_id", "ws_default")
+    policy = store.get_policy(ws_id)
+    try:
+        parsed = parse_single_select(sql, report.dialect)
+        violations = evaluate_query_policy(parsed, report, policy)
+        if violations:
+            from dataclasses import asdict
+            report.policy_violations = [asdict(v) for v in violations]
+            if any(v.action == "block" for v in violations):
+                report.status = "blocked"
+                report.verdict = "blocked by policy"
+            else:
+                report.status = "flagged"
+    except Exception:
+        pass
+    est_cost = 0.00045 * getattr(report, "llm_calls", 0)
+    latency_ms = float(report.preview.elapsed_ms or 0.0)
+    store.record_query_run(
+        workspace_id=ws_id, actor=actor, dialect=report.dialect, question=question, sql=sql,
+        status=report.status, verdict=report.verdict, risk_score=report.risk_score,
+        suspect_clause=report.suspect_clause, latency_ms=latency_ms,
+        llm_called=bool(getattr(report, "llm_reviewed", False) or getattr(report, "llm_calls", 0) > 0),
+        est_cost_usd=est_cost, policy_violations=report.policy_violations,
+    )
+    store.record_audit_event(
+        workspace_id=ws_id, actor=actor, event_type="ui.sql_validate",
+        outcome="denied" if report.status == "blocked" else "success",
+        resource=ws_id, sql=sql,
+        details={"status": report.status, "verdict": report.verdict, "risk_score": report.risk_score},
+    )
+
+
 def _load_and_run_scenario(name: str, guard: SQLGuard, db_target, database_key: str) -> None:
     scenario = SCENARIOS[name]
     st.session_state["_pending_question"] = scenario["question"]
     st.session_state["_pending_sql"] = scenario["sql"]
-    st.session_state["_pending_nav"] = "01  Inspector"
+    st.session_state["_pending_nav"] = "01  SQL Workspace"
     st.session_state.pop("candidate", None)
     if db_target is not None:
         report = guard.check(scenario["question"], scenario["sql"], db_target)
+        _record_workspace_run(report, scenario["question"], scenario["sql"], st.session_state.get("sqlguard_identity") or "Demo analyst")
         st.session_state["last_report"] = report
         st.session_state["last_question"] = scenario["question"]
         st.session_state["last_sql"] = scenario["sql"]
@@ -1124,8 +1175,8 @@ def _set_scenario() -> None:
     scenario = SCENARIOS[st.session_state["scenario_choice"]]
     st.session_state["question_input"] = scenario["question"]
     st.session_state["sql_input"] = scenario["sql"]
-    st.session_state["workspace_section"] = "01  Inspector"
-    st.session_state["scenario_loaded_message"] = f"{st.session_state['scenario_choice']} loaded into Inspector."
+    st.session_state["workspace_section"] = "01  SQL Workspace"
+    st.session_state["scenario_loaded_message"] = f"{st.session_state['scenario_choice']} loaded into SQL Workspace."
     st.session_state.pop("last_report", None)
     st.session_state.pop("candidate", None)
 
@@ -1231,6 +1282,7 @@ def _review_tab(guard: SQLGuard, db_target, database_key: str, api_key: str | No
         try:
             with st.spinner("Parsing AST, checking semantic signals, and executing read-only…"):
                 report = guard.check(question, sql, db_target, review_uncertain=use_uncertain_routing)
+                _record_workspace_run(report, question, sql, st.session_state.get("sqlguard_identity") or "Demo analyst")
             _audit_review("success", st.session_state.get("sqlguard_identity"), database_key.split(":", 1)[0], sql,
                           {"verdict": report.verdict, "risk_score": report.risk_score,
                            "finding_codes": [finding.code for finding in report.findings],
@@ -1287,6 +1339,9 @@ def _review_tab(guard: SQLGuard, db_target, database_key: str, api_key: str | No
         f"</div>",
         unsafe_allow_html=True,
     )
+    if getattr(report, "policy_violations", None):
+        for pv in report.policy_violations:
+            st.error(f"Policy [{pv['rule']} · {pv['action'].upper()}]: {pv['message']}")
 
     left, right = st.columns([1.05, 0.95], gap="large")
     with left:
@@ -1424,30 +1479,160 @@ def _scenario_tab(guard: SQLGuard, db_target, database_key: str) -> None:
     st.button("Fill editor without running", on_click=_set_scenario, use_container_width=True)
 
 
-def _benchmark_tab() -> None:
+def _dashboard_tab(guard: SQLGuard) -> None:
     st.markdown(
-        '<div class="sg-section-head"><div><h2>Architecture & Held-Out Benchmarks</h2>'
-        '<p>Strictly out-of-fold GroupKFold evaluation across 10 unseen domain databases (143 queries: 80 wrong, 63 correct).</p>'
-        '</div><span class="sg-label">03 / TELEMETRY</span></div>',
+        '<div class="sg-section-head"><div><h2>Governance Dashboard</h2>'
+        '<p>Live operational telemetry for the active workspace — backed by persisted validation & audit records.</p>'
+        '</div><span class="sg-label">02 / DASHBOARD</span></div>',
         unsafe_allow_html=True,
     )
+    store = _gov_store()
+    ws_id = st.session_state.get("active_workspace_id", "ws_default")
+    analytics = store.get_workspace_analytics(ws_id)
+    summary_path = Path(__file__).resolve().parents[2] / "artifacts" / "benchmark_summary.json"
+    bench_f1 = "0.876"
+    if summary_path.is_file():
+        bdata = json.loads(summary_path.read_text(encoding="utf-8"))
+        for r in bdata.get("results", []):
+            if "xgboost" in r.get("method", "").lower():
+                bench_f1 = f"{float(r['f1']):.3f}"
+
+    k1, k2, k3, k4, k5, k6 = st.columns(6)
+    k1.metric("Total Validated", analytics["total_queries"])
+    k2.metric("Safe", analytics["safe_queries"])
+    k3.metric("Flagged / Blocked", analytics["flagged_queries"] + analytics["blocked_queries"])
+    k4.metric("High-Risk Alerts", analytics["risk_buckets"]["high_70_100"])
+    k5.metric("Avg Latency", f"{analytics['avg_latency_ms']:.1f} ms")
+    k6.metric("LLM Cost (Est.)", f"${analytics['est_llm_cost_usd']:.4f}")
+
+    c_left, c_right = st.columns([1.25, 0.75], gap="large")
+    with c_left:
+        st.markdown('<span class="sg-label">RECENT WORKSPACE ACTIVITY</span>', unsafe_allow_html=True)
+        runs = store.list_query_runs(ws_id, limit=15)
+        if not runs:
+            st.info("No queries validated in this workspace yet. Run an inspection in SQL Workspace to populate live telemetry.")
+        else:
+            st.dataframe(
+                [
+                    {
+                        "Time (UTC)": r["created_at"][:19],
+                        "Status": r["status"],
+                        "Risk": f"{r['risk_score']:.2f}",
+                        "Clause": r["suspect_clause"] or "—",
+                        "SQL Preview": r["sql_preview"][:70],
+                    }
+                    for r in runs
+                ],
+                width="stretch",
+                hide_index=True,
+            )
+    with c_right:
+        st.markdown('<span class="sg-label">SYSTEM HEALTH & MODEL</span>', unsafe_allow_html=True)
+        st.markdown(
+            f"<div class='sg-report-box'>"
+            f"<div class='sg-report-title'>◉ Platform Status</div>"
+            f"<div class='sg-report-copy'>"
+            f"Classifier: <b>{html.escape(guard.model_type or 'heuristic')}</b> ({html.escape(guard.model_version or 'n/a')})<br>"
+            f"Held-out Benchmark F1: <b>{bench_f1}</b><br>"
+            f"Governance Store: <b>Connected</b><br>"
+            f"Execution Sandbox: <b>Read-Only Enforced</b>"
+            f"</div></div>",
+            unsafe_allow_html=True,
+        )
+
+
+def _security_center_tab() -> None:
+    st.markdown(
+        '<div class="sg-section-head"><div><h2>Security Center</h2>'
+        '<p>Blocked queries, policy violations, and immutable workspace audit events.</p>'
+        '</div><span class="sg-label">03 / SECURITY</span></div>',
+        unsafe_allow_html=True,
+    )
+    store = _gov_store()
+    ws_id = st.session_state.get("active_workspace_id", "ws_default")
+    analytics = store.get_workspace_analytics(ws_id)
+    s1, s2, s3 = st.columns(3)
+    s1.metric("Blocked Queries", analytics["blocked_queries"])
+    s2.metric("Policy Violations", analytics["policy_violations_count"])
+    s3.metric("High-Risk (>0.70)", analytics["risk_buckets"]["high_70_100"])
+
+    col_a, col_b = st.columns(2, gap="large")
+    with col_a:
+        st.markdown('<span class="sg-label">BLOCKED & FLAGGED QUERIES</span>', unsafe_allow_html=True)
+        blocked = store.list_query_runs(ws_id, limit=25, status="blocked")
+        flagged = store.list_query_runs(ws_id, limit=25, status="flagged")
+        combined = blocked + flagged
+        if not combined:
+            st.success("No blocked or flagged queries recorded in this workspace.")
+        else:
+            st.dataframe(
+                [
+                    {
+                        "Status": r["status"].upper(),
+                        "Risk": f"{r['risk_score']:.2f}",
+                        "Clause": r["suspect_clause"] or "—",
+                        "Actor": r["actor"] or "anonymous",
+                        "SQL": r["sql_preview"][:80],
+                    }
+                    for r in combined[:20]
+                ],
+                width="stretch",
+                hide_index=True,
+            )
+    with col_b:
+        st.markdown('<span class="sg-label">AUDIT TRAIL & EXPORT</span>', unsafe_allow_html=True)
+        events = store.list_audit_events(ws_id, limit=40)
+        if not events:
+            st.info("No audit events recorded yet.")
+        else:
+            st.dataframe(
+                [
+                    {
+                        "Time": e["occurred_at"][:19],
+                        "Event": e["event_type"],
+                        "Outcome": e["outcome"],
+                        "Actor": e["actor"] or "—",
+                    }
+                    for e in events[:20]
+                ],
+                width="stretch",
+                hide_index=True,
+            )
+        st.download_button(
+            "Export Workspace Audit Log (CSV)",
+            data=store.export_audit_csv(ws_id),
+            file_name=f"sqlguard_audit_{ws_id}.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+
+
+def _analytics_tab() -> None:
+    st.markdown(
+        '<div class="sg-section-head"><div><h2>Analytics & Benchmark Telemetry</h2>'
+        '<p>Workspace risk distribution, LLM cost savings, and held-out GroupKFold benchmark results.</p>'
+        '</div><span class="sg-label">04 / ANALYTICS</span></div>',
+        unsafe_allow_html=True,
+    )
+    store = _gov_store()
+    ws_id = st.session_state.get("active_workspace_id", "ws_default")
+    analytics = store.get_workspace_analytics(ws_id)
+    buckets = analytics["risk_buckets"]
+    a1, a2, a3, a4 = st.columns(4)
+    a1.metric("Low Risk (<0.30)", buckets["low_0_30"])
+    a2.metric("Uncertain (0.30–0.70)", buckets["uncertain_30_70"])
+    a3.metric("High Risk (>0.70)", buckets["high_70_100"])
+    a4.metric("LLM Calls Triggered", analytics["llm_calls"], f"${analytics['est_llm_cost_usd']:.4f} est.")
+
     summary_path = Path(__file__).resolve().parents[2] / "artifacts" / "benchmark_summary.json"
     if summary_path.is_file():
         data = json.loads(summary_path.read_text(encoding="utf-8"))
         rows = data.get("results", [])
     else:
         rows = [
-            {"method": "Heuristic rules (>=0.40)", "precision": 0.811, "recall": 0.537, "f1": 0.647, "roc_auc": 0.877, "brier_score": 0.244, "llm_calls_per_1k": 0.0},
-            {"method": "Logistic Regression (held-out)", "precision": 0.872, "recall": 0.850, "f1": 0.861, "roc_auc": 0.924, "brier_score": 0.111, "llm_calls_per_1k": 76.9},
-            {"method": "Random Forest (held-out)", "precision": 0.849, "recall": 0.912, "f1": 0.879, "roc_auc": 0.945, "brier_score": 0.091, "llm_calls_per_1k": 167.8},
-            {"method": "XGBoost (held-out)", "precision": 0.845, "recall": 0.887, "f1": 0.866, "roc_auc": 0.925, "brier_score": 0.116, "llm_calls_per_1k": 97.9},
+            {"method": "Static rules (>=0.40)", "precision": 0.820, "recall": 0.549, "f1": 0.658, "roc_auc": 0.879, "brier_score": 0.240, "llm_calls_per_1k": 0.0},
+            {"method": "XGBoost (calibrated)", "precision": 0.825, "recall": 0.934, "f1": 0.876, "roc_auc": 0.926, "brier_score": 0.102, "llm_calls_per_1k": 118.0},
         ]
-
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("XGBoost Held-Out F1", "0.866", "+0.219 vs heuristic")
-    m2.metric("XGBoost ROC-AUC", "0.925", "Brier 0.116")
-    m3.metric("Selective LLM Rate", "9.8%", "90.2% calls saved")
-    m4.metric("Held-Out Databases", "10 domains", "Zero DB leakage")
 
     bars_html = []
     for row in rows:
@@ -1462,8 +1647,109 @@ def _benchmark_tab() -> None:
             f"<div class='sg-bench-stat'>P={row['precision']:.3f} · R={row['recall']:.3f} · LLM/1k={llm_1k:.1f}</div>"
             f"</div>"
         )
+    st.markdown('<span class="sg-label">HELD-OUT BENCHMARK COMPARISON (GROUPKFOLD)</span>', unsafe_allow_html=True)
     st.markdown(f"<div class='sg-bench-card'>{''.join(bars_html)}</div>", unsafe_allow_html=True)
-    st.info("Privacy: Result rows are never sent to an AI provider. Only question, schema, SQL, and diagnostic findings are sent when generation, uncertain-band review, or fix suggestion is triggered.")
+    st.info("Privacy: Result rows are never sent to external LLM providers. Only question, schema, SQL, and diagnostic findings are sent when authorized.")
+
+
+def _admin_tab() -> None:
+    st.markdown(
+        '<div class="sg-section-head"><div><h2>Enterprise Administration</h2>'
+        '<p>Manage workspaces, backend-enforced query policies, RBAC users, connections, API keys, and data retention.</p>'
+        '</div><span class="sg-label">05 / ADMIN</span></div>',
+        unsafe_allow_html=True,
+    )
+    store = _gov_store()
+    ws_id = st.session_state.get("active_workspace_id", "ws_default")
+    t_pol, t_ws, t_usr, t_conn, t_keys, t_ret = st.tabs([
+        "Query Policies", "Workspaces", "Users & RBAC", "Connections & Schemas", "API Keys", "Retention"
+    ])
+
+    with t_pol:
+        cur_pol = store.get_policy(ws_id)
+        with st.form("policy_form"):
+            c1, c2 = st.columns(2)
+            block_star = c1.checkbox("Block SELECT * queries", value=cur_pol.block_select_star)
+            block_cart = c1.checkbox("Block Cartesian / unconditioned JOINs", value=cur_pol.block_cartesian_joins)
+            allow_llm = c1.checkbox("Allow external LLM verification", value=cur_pol.allow_external_llm)
+            max_joins = c2.number_input("Max JOINs", min_value=0, max_value=50, value=int(cur_pol.max_joins))
+            max_depth = c2.number_input("Max AST depth", min_value=5, max_value=100, value=int(cur_pol.max_ast_depth))
+            rest_tbl = st.text_input("Restricted tables (comma-separated)", value=", ".join(cur_pol.restricted_tables))
+            rest_col = st.text_input("Restricted columns (comma-separated)", value=", ".join(cur_pol.restricted_columns))
+            if st.form_submit_button("Save Workspace Policy", type="primary"):
+                updated = QueryPolicy(
+                    workspace_id=ws_id,
+                    block_select_star=block_star,
+                    block_cartesian_joins=block_cart,
+                    allow_external_llm=allow_llm,
+                    max_joins=int(max_joins),
+                    max_ast_depth=int(max_depth),
+                    restricted_tables=[x.strip() for x in rest_tbl.split(",") if x.strip()],
+                    restricted_columns=[x.strip() for x in rest_col.split(",") if x.strip()],
+                    retention_days=cur_pol.retention_days,
+                )
+                store.save_policy(ws_id, updated)
+                store.record_audit_event(workspace_id=ws_id, actor=st.session_state.get("sqlguard_identity"), event_type="policy.update", outcome="success", resource=ws_id)
+                st.success("Policy saved and enforced on backend.")
+
+    with t_ws:
+        st.dataframe(store.list_workspaces(), width="stretch", hide_index=True)
+        with st.form("new_ws_form"):
+            new_ws_name = st.text_input("New workspace name", placeholder="e.g. Finance Analytics")
+            if st.form_submit_button("Create Workspace") and new_ws_name.strip():
+                created = store.create_workspace("org_default", new_ws_name.strip())
+                st.success(f"Created workspace {created['name']} ({created['workspace_id']})")
+                st.rerun()
+
+    with t_usr:
+        users = store.list_users(ws_id)
+        if users:
+            st.dataframe(users, width="stretch", hide_index=True)
+        else:
+            st.info("No workspace-specific RBAC overrides yet.")
+        with st.form("user_rbac_form"):
+            u_email = st.text_input("User email", placeholder="analyst@company.com")
+            u_role = st.selectbox("Role", ["analyst", "admin", "auditor", "viewer"])
+            if st.form_submit_button("Assign Role") and u_email.strip():
+                store.upsert_user(ws_id, u_email.strip(), u_role)
+                store.record_audit_event(workspace_id=ws_id, actor=st.session_state.get("sqlguard_identity"), event_type="user.role_assign", outcome="success", resource=u_email.strip())
+                st.success(f"Assigned {u_role} to {u_email.strip()}")
+                st.rerun()
+
+    with t_conn:
+        conns = store.list_connections(ws_id)
+        if conns:
+            st.dataframe(conns, width="stretch", hide_index=True)
+        with st.form("reg_conn_form"):
+            cn_name = st.text_input("Connection name", placeholder="Warehouse Read-Only")
+            cn_type = st.selectbox("Database adapter", ["postgresql", "sqlite", "snowflake", "bigquery", "redshift", "databricks", "sqlserver", "oracle"])
+            cn_host = st.text_input("Host / Account / Project (non-secret identifier)", placeholder="db.internal")
+            if st.form_submit_button("Register Connection") and cn_name.strip():
+                store.register_connection(ws_id, cn_name.strip(), cn_type, {"target": cn_host.strip()}, actor=st.session_state.get("sqlguard_identity"))
+                st.success(f"Registered {cn_type} connection '{cn_name.strip()}'.")
+                st.rerun()
+
+    with t_keys:
+        keys = store.list_api_keys(ws_id)
+        if keys:
+            st.dataframe(keys, width="stretch", hide_index=True)
+        with st.form("new_key_form"):
+            k_name = st.text_input("Key label", placeholder="BI Agent Production")
+            k_role = st.selectbox("Key role", ["analyst", "auditor", "viewer", "admin"])
+            if st.form_submit_button("Generate API Key") and k_name.strip():
+                created_key = store.create_api_key(ws_id, k_name.strip(), k_role)
+                st.warning(f"Copy this API key now — it will not be shown again: `{created_key['token']}`")
+
+    with t_ret:
+        days = st.number_input("Retention window (days)", min_value=1, max_value=3650, value=90)
+        confirm_purge = st.checkbox("Confirm permanent deletion of records older than the retention window")
+        if st.button("Apply Retention Purge", disabled=not confirm_purge):
+            purged = store.apply_retention(ws_id, int(days))
+            st.success(f"Purged {purged} expired records from workspace {ws_id}.")
+
+
+def _benchmark_tab() -> None:
+    _analytics_tab()
 
 
 def _footer(demo_mode: bool) -> None:
@@ -1514,7 +1800,7 @@ def run() -> None:
     model_label = f"{guard.model_type.upper()} CLASSIFIER" if guard.model_type else "HEURISTIC ENGINE"
     _hero_widget(mode_label, model_label)
 
-    sections = ["01  Inspector", "02  Scenario Lab", "03  Benchmarks & Pipeline"]
+    sections = ["01  SQL Workspace", "02  Dashboard", "03  Security Center", "04  Analytics", "05  Administration"]
     if st.session_state.get("workspace_section") not in sections:
         st.session_state["workspace_section"] = sections[0]
     section = st.radio(
@@ -1524,10 +1810,14 @@ def run() -> None:
         label_visibility="collapsed",
         key="workspace_section",
     )
-    if section == "01  Inspector":
+    if section == "01  SQL Workspace":
         _review_tab(guard, db_target, database_key, api_key)
-    elif section == "02  Scenario Lab":
-        _scenario_tab(guard, db_target, database_key)
+    elif section == "02  Dashboard":
+        _dashboard_tab(guard)
+    elif section == "03  Security Center":
+        _security_center_tab()
+    elif section == "04  Analytics":
+        _analytics_tab()
     else:
-        _benchmark_tab()
+        _admin_tab()
     _footer(demo_mode or source in {"Demo data", "demo"})

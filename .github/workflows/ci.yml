@@ -18,11 +18,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[api,org,ml,dev]"
-      - name: Build benchmark and train classifier
+          pip check
+      - name: Build benchmark and train calibrated classifier
         run: |
           python scripts/build_benchmark.py
           python scripts/label_dataset.py data/benchmark_pairs.jsonl data/benchmark_features.jsonl
           python scripts/train_classifier.py data/benchmark_features.jsonl --model-type xgboost --model-out artifacts/sqlguard.joblib
           python scripts/evaluate_benchmark.py data/benchmark_features.jsonl
-      - name: Run pytest
+      - name: Run full pytest suite
         run: pytest -v

@@ -176,16 +176,24 @@ python scripts/evaluate_benchmark.py data/benchmark_features.jsonl
 pytest -v
 ```
 
-### Held-out benchmark results (`GroupKFold` across 10 databases, 143 queries: 80 wrong, 63 correct)
+### Held-out benchmark results (`GroupKFold` across 12 databases, 161 queries: 91 wrong, 70 correct)
 
-Every evaluated query is scored strictly out-of-fold on a database unseen during training:
+Every evaluated query is scored strictly out-of-fold on a database unseen during training (with sigmoid probability calibration):
 
-| Method | Precision | Recall | F1 | ROC-AUC | Brier Score | LLM Calls / 1k Queries |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Heuristic rules (`>= 0.40`) | 0.811 | 0.537 | 0.647 | 0.877 | 0.244 | 0.0 |
-| Logistic Regression (held-out) | 0.872 | 0.850 | 0.861 | 0.924 | 0.111 | 76.9 (92.3% saved) |
-| Random Forest (held-out) | 0.849 | 0.912 | 0.879 | 0.945 | 0.091 | 167.8 (83.2% saved) |
-| **XGBoost (held-out, bundled)** | **0.845** | **0.887** | **0.866** | **0.925** | **0.116** | **97.9 (90.2% saved)** |
+| Method | Precision | Recall | F1 | FPR | FNR | ROC-AUC | Brier | LLM Calls / 1k |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Static rules (`>= 0.40`) | 0.820 | 0.549 | 0.658 | 0.157 | 0.451 | 0.879 | 0.240 | 0.0 |
+| Logistic Regression (calibrated) | 0.856 | 0.912 | 0.883 | 0.200 | 0.088 | 0.935 | 0.094 | 192.5 (80.7% saved) |
+| Random Forest (calibrated) | 0.850 | 0.934 | 0.890 | 0.214 | 0.066 | 0.950 | 0.089 | 142.9 (85.7% saved) |
+| **XGBoost (calibrated, bundled)** | **0.825** | **0.934** | **0.876** | **0.257** | **0.066** | **0.926** | **0.102** | **118.0 (88.2% saved)** |
+
+## Documentation Suite
+
+- [Enterprise Readiness Audit](docs/ENTERPRISE_READINESS_AUDIT.md) & [Final Readiness Report](docs/FINAL_ENTERPRISE_READINESS_REPORT.md)
+- [Architecture](docs/ARCHITECTURE.md) · [Security](docs/SECURITY.md) · [Deployment](docs/DEPLOYMENT.md)
+- [REST API v1 Reference](docs/API.md) · [Python SDK & Integrations](docs/SDK.md)
+- [Benchmarks](docs/BENCHMARKS.md) · [Testing](docs/TESTING.md) · [Compliance Readiness](docs/COMPLIANCE_READINESS.md) · [Roadmap](docs/ROADMAP.md)
+- [Contributing](CONTRIBUTING.md)
 
 The labeler compares generated and reference execution results (and marks runtime failures in generated SQL as wrong); this is a proxy label, not human-verified correctness. You can pass any Spider/BIRD-formatted JSONL (`database`, `database_id`, `question`, `generated_sql`, `reference_sql`) directly into `scripts/label_dataset.py` and `scripts/train_classifier.py`. Inspect licensing and provenance before downloading or redistributing Spider/BIRD data. To override the bundled model, set `SQLGUARD_MODEL_PATH=/path/to/model.joblib` (or `SQLGUARD_MODEL_PATH=none` for heuristic-only mode).
 

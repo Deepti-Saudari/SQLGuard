@@ -9,25 +9,49 @@ from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 
 from .access import api_identity_for_token, database_url_for_identity, group_database_url_map, user_database_url_map
+from .api_v1 import get_store, v1_router
 from .audit import AuditUnavailable, record_event, reset_request_context, set_actor, set_request_context
 from .core import SQLGuard
+from .exceptions import RateLimitError
+from .logging_utils import get_logger, reset_correlation_id, set_correlation_id
 from .scim import SCIMError, find_provisioned_user, router as scim_router
+from .security import SlidingWindowRateLimiter, extract_bearer_token
 
-app = FastAPI(title="SQLGuard", description="Explainable semantic risk checks for generated SQL", version="0.1.0")
+app = FastAPI(title="SQLGuard", description="Enterprise Semantic SQL Firewall & Governance API", version="0.2.0")
 app.include_router(scim_router)
+app.include_router(v1_router)
+
+_logger = get_logger("sqlguard.api")
+_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=int(os.getenv("SQLGUARD_RATE_LIMIT_REQUESTS", "120")),
+    window_seconds=int(os.getenv("SQLGUARD_RATE_LIMIT_WINDOW_SECONDS", "60")),
+)
+_metrics_counters: dict[str, int] = {"requests_total": 0, "errors_total": 0, "rate_limited_total": 0}
 
 
 @app.middleware("http")
 async def scim_media_type(request, call_next):
     context = set_request_context()
     request_id = context[2]
+    cid_tok = set_correlation_id(request_id)
+    path = request.url.path
+    client_ip = request.client.host if request.client else "unknown"
+    _metrics_counters["requests_total"] += 1
     try:
+        if path not in {"/health", "/ready", "/metrics"}:
+            try:
+                _rate_limiter.check_rate_limit(client_ip)
+            except RateLimitError as exc:
+                _metrics_counters["rate_limited_total"] += 1
+                return JSONResponse(status_code=429, content={"detail": str(exc)}, headers={"X-Request-ID": request_id})
+
         response = await call_next(request)
-        path = request.url.path
+        if response.status_code >= 500:
+            _metrics_counters["errors_total"] += 1
         event_type = {
             "/check": "api.sql_review", "/check-connection": "api.sql_review",
             "/generate": "api.sql_generate", "/generate-connection": "api.sql_generate",
@@ -49,8 +73,10 @@ async def scim_media_type(request, call_next):
         response.headers["X-Request-ID"] = request_id
         if path.startswith("/scim/v2/") and response.status_code != 204:
             response.headers["content-type"] = "application/scim+json"
+        _logger.info("http_request", extra={"extra_fields": {"method": request.method, "path": path, "status": response.status_code}})
         return response
     finally:
+        reset_correlation_id(cid_tok)
         reset_request_context(context)
 
 
@@ -138,8 +164,12 @@ def _authorize(authorization: str | None, request: Request | None = None) -> str
     if request is not None:
         request.state.audit_actor = identity
     expected = os.getenv("SQLGUARD_API_TOKEN")
-    if expected and identity is None and (not authorization or not secrets.compare_digest(authorization, f"Bearer {expected}")):
+    supplied = extract_bearer_token(authorization)
+    if expected and identity is None and (not supplied or not secrets.compare_digest(supplied, expected)):
         raise HTTPException(status_code=401, detail="Missing or invalid bearer token")
+    require_api_auth = os.getenv("SQLGUARD_API_REQUIRE_AUTH", "false").strip().lower() in {"1", "true", "yes", "on"}
+    if require_api_auth and not expected and identity is None:
+        raise HTTPException(status_code=401, detail="Authentication is required (SQLGUARD_API_REQUIRE_AUTH=true)")
     return identity
 
 
@@ -186,6 +216,33 @@ def _analyze(question: str, sql: str, path: Path, *, review_uncertain: bool = Fa
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/ready")
+def ready():
+    guard = SQLGuard()
+    store = get_store()
+    return {
+        "status": "ready",
+        "model_loaded": guard.model is not None,
+        "governance_workspaces": len(store.list_workspaces()),
+    }
+
+
+@app.get("/metrics")
+def metrics():
+    lines = [
+        "# HELP sqlguard_http_requests_total Total HTTP requests processed",
+        "# TYPE sqlguard_http_requests_total counter",
+        f"sqlguard_http_requests_total {_metrics_counters['requests_total']}",
+        "# HELP sqlguard_http_errors_total Total 5xx HTTP responses",
+        "# TYPE sqlguard_http_errors_total counter",
+        f"sqlguard_http_errors_total {_metrics_counters['errors_total']}",
+        "# HELP sqlguard_rate_limited_total Total 429 rate-limited requests",
+        "# TYPE sqlguard_rate_limited_total counter",
+        f"sqlguard_rate_limited_total {_metrics_counters['rate_limited_total']}",
+    ]
+    return Response(content="\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
 
 @app.post("/check")
