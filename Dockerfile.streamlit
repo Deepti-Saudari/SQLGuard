@@ -7,9 +7,12 @@ COPY artifacts ./artifacts
 COPY app.py ./app.py
 COPY start_streamlit.py ./start_streamlit.py
 COPY .streamlit/config.toml ./.streamlit/config.toml
-RUN pip install --no-cache-dir -e ".[org,ml]" "streamlit[auth]>=1.50,<2"
-RUN groupadd --gid 1000 render-secrets && useradd --uid 10001 --gid 1000 --create-home sqlguard && chown -R sqlguard:render-secrets /app
+RUN pip install --no-cache-dir -e ".[org,ml]" "streamlit[auth]>=1.50,<2" \
+    && groupadd --gid 1000 render-secrets \
+    && useradd --uid 10001 --gid 1000 --create-home sqlguard \
+    && mkdir -p /var/lib/sqlguard \
+    && chown -R sqlguard:render-secrets /app /var/lib/sqlguard
 USER sqlguard
 EXPOSE 10000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.getenv('PORT','8501')+'/_stcore/health', timeout=3)"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.getenv('PORT','10000')+'/_stcore/health', timeout=3)"
 CMD ["python", "start_streamlit.py"]

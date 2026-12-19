@@ -18,4 +18,6 @@ artifacts/*
 !artifacts/eval_results.json
 .sqlguard_runtime/
 .pytest_cache/
+backups/
+*.bak
 tmp*/

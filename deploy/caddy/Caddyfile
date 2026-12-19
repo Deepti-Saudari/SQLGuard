@@ -1,0 +1,43 @@
+{
+	auto_https on
+}
+
+{$SQLGUARD_DOMAIN} {
+	encode gzip zstd
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	@api_uploads {
+		path /check /generate /suggest
+	}
+	handle @api_uploads {
+		request_body {
+			max_size 55MB
+		}
+		reverse_proxy sqlguard-api:10000
+	}
+
+	@api_routes {
+		path /api/* /scim/* /health /ready /metrics /check-connection /generate-connection /suggest-connection /openapi.json
+	}
+	handle @api_routes {
+		request_body {
+			max_size 2MB
+		}
+		header X-Frame-Options "DENY"
+		reverse_proxy sqlguard-api:10000
+	}
+
+	handle {
+		request_body {
+			max_size 55MB
+		}
+		header X-Frame-Options "SAMEORIGIN"
+		reverse_proxy sqlguard-ui:10000
+	}
+}

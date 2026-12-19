@@ -1,4 +1,4 @@
-"""Multi-tenant enterprise governance store, RBAC, policy engine, and audit exporter."""
+"""Multi-tenant enterprise governance store, RBAC, policy engine, auth lifecycle, and audit exporter."""
 from __future__ import annotations
 
 import csv
@@ -7,15 +7,18 @@ import hmac
 import io
 import json
 import os
+import re
 import secrets
 import sqlite3
+import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from .exceptions import AuthorizationError, PolicyViolationError
+from .exceptions import AuthorizationError, PolicyViolationError, RateLimitError
 from .parser import ParsedSQL, exp
 
 
@@ -34,6 +37,62 @@ ROLES_PERMISSIONS: dict[str, set[str]] = {
         "policy:read", "analytics:read",
     },
 }
+
+_COMMON_WEAK_PASSWORDS = {
+    "password", "password1", "password12", "password123", "12345678",
+    "123456789", "1234567890", "qwerty123", "qwerty1234", "admin123",
+    "admin1234", "admin12345", "letmein123", "welcome123", "sqlguard123",
+}
+
+# Precomputed synthetic hash for constant-time dummy verification on missing/inactive emails.
+_DUMMY_PASSWORD_HASH = (
+    "pbkdf2_sha256$210000$"
+    + ("00" * 16)
+    + "$"
+    + hashlib.pbkdf2_hmac("sha256", b"sqlguard-dummy-secret", b"\x00" * 16, 210_000).hex()
+)
+
+
+def validate_password_strength(password: str, *, email: str = "") -> None:
+    """Enforce password length, character diversity, and weak-password checks."""
+    if not isinstance(password, str) or not password:
+        raise ValueError("Password is required.")
+    if len(password) < 10:
+        raise ValueError("Password must be at least 10 characters long.")
+    if len(password.encode("utf-8")) > 128:
+        raise ValueError("Password must be at most 128 bytes long.")
+    if any(ord(ch) < 32 for ch in password):
+        raise ValueError("Password cannot contain control characters.")
+    low = password.strip().lower()
+    if low in _COMMON_WEAK_PASSWORDS:
+        raise ValueError("Please choose a less common password.")
+    local_part = (email or "").strip().lower().split("@", 1)[0]
+    if len(local_part) >= 4 and local_part in low:
+        raise ValueError("Password must not contain your email username.")
+    classes = sum([
+        any(ch.islower() for ch in password),
+        any(ch.isupper() for ch in password),
+        any(ch.isdigit() for ch in password),
+        any(not ch.isalnum() for ch in password),
+    ])
+    if classes < 2:
+        raise ValueError("Password must include at least two character types (letters, numbers, or symbols).")
+
+
+def sanitize_connection_config(db_type: str, config: dict[str, Any]) -> dict[str, Any]:
+    """Strip inline credentials or secret keys before persisting DB connection metadata."""
+    cleaned: dict[str, Any] = {}
+    for k, v in (config or {}).items():
+        key_low = str(k).strip().lower()
+        if any(tok in key_low for tok in ("password", "secret", "token", "private_key", "credential")):
+            continue
+        if isinstance(v, str) and "://" in v and "@" in v:
+            # Strip embedded user:pass@ from URL strings before storing metadata.
+            cleaned[k] = re.sub(r"(://[^:/\s]+:)[^@\s]+(@)", r"\1***REDACTED***\2", v)
+        else:
+            cleaned[k] = v
+    cleaned["db_type"] = db_type.strip().lower()
+    return cleaned
 
 
 def require_permission(role: str, permission: str) -> None:
@@ -127,7 +186,9 @@ def evaluate_query_policy(parsed: ParsedSQL, report: Any, policy: QueryPolicy) -
 
 
 class GovernanceStore:
-    """Durable multi-tenant governance, policy, RBAC, API key, and audit store backed by SQLite."""
+    """Durable governance, RBAC, policy, auth lifecycle, shared rate-limit, and audit store backed by WAL SQLite."""
+
+    SCHEMA_VERSION = 2
 
     def __init__(self, db_path: str | Path | None = None):
         default_dir = Path(os.getenv("SQLGUARD_DATA_DIR", ".sqlguard_runtime"))
@@ -136,14 +197,45 @@ class GovernanceStore:
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=5.0)
+        conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 10000")
         return conn
+
+    @contextmanager
+    def _immediate_tx(self):
+        conn = sqlite3.connect(self.db_path, timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 10000")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+            if conn.in_transaction:
+                conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA synchronous = NORMAL")
             conn.executescript("""
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS system_state (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS organizations (
                     org_id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -197,6 +289,7 @@ class GovernanceStore:
                     key_hash TEXT NOT NULL UNIQUE,
                     role TEXT NOT NULL,
                     revoked INTEGER NOT NULL DEFAULT 0,
+                    expires_at TEXT,
                     created_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS query_runs (
@@ -253,8 +346,41 @@ class GovernanceStore:
                     revoked INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                    token_id TEXT PRIMARY KEY,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    account_id TEXT NOT NULL REFERENCES auth_accounts(account_id) ON DELETE CASCADE,
+                    email TEXT NOT NULL,
+                    created_by TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    used INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS rate_limit_events (
+                    bucket_key TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    occurred_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_rate_limit_events_lookup ON rate_limit_events(bucket_key, kind, occurred_at);
+                CREATE TABLE IF NOT EXISTS rate_limit_locks (
+                    bucket_key TEXT PRIMARY KEY,
+                    locked_until REAL NOT NULL
+                );
             """)
+            # Safe additive column migration for existing api_keys tables.
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(api_keys)").fetchall()}
+            if "expires_at" not in cols:
+                conn.execute("ALTER TABLE api_keys ADD COLUMN expires_at TEXT")
+
             now = datetime.now(timezone.utc).isoformat()
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (1, 'initial_governance_schema', ?)",
+                (now,),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (2, 'hardened_auth_bootstrap_resets_rate_limit', ?)",
+                (now,),
+            )
             conn.execute(
                 "INSERT OR IGNORE INTO organizations (org_id, name, plan, created_at) VALUES (?, ?, ?, ?)",
                 ("org_default", "Default Organization", "enterprise", now),
@@ -264,11 +390,67 @@ class GovernanceStore:
                 ("ws_default", "org_default", "Production Analytics", now),
             )
             conn.execute(
+                "INSERT OR IGNORE INTO workspaces (workspace_id, org_id, name, created_at) VALUES (?, ?, ?, ?)",
+                ("ws_demo", "org_default", "Demo Sandbox", now),
+            )
+            conn.execute(
                 "INSERT OR IGNORE INTO policies (workspace_id, policy_json, updated_at) VALUES (?, ?, ?)",
                 ("ws_default", json.dumps(QueryPolicy(workspace_id="ws_default").to_dict()), now),
             )
+            conn.execute(
+                "INSERT OR IGNORE INTO policies (workspace_id, policy_json, updated_at) VALUES (?, ?, ?)",
+                ("ws_demo", json.dumps(QueryPolicy(workspace_id="ws_demo", name="Demo Sandbox Policy").to_dict()), now),
+            )
             conn.commit()
 
+    def get_schema_version(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COALESCE(MAX(version), 0) AS v FROM schema_migrations").fetchone()
+            return int(row["v"])
+
+    # --- Shared SQLite sliding-window rate limiter & auth lockout ---
+    def check_shared_rate_limit(self, key: str, *, max_requests: int = 120, window_seconds: int = 60, kind: str = "http") -> None:
+        if max_requests <= 0:
+            return
+        now = time.time()
+        cutoff = now - max(1, window_seconds)
+        with self._immediate_tx() as conn:
+            conn.execute("DELETE FROM rate_limit_events WHERE bucket_key=? AND kind=? AND occurred_at<=?", (key, kind, cutoff))
+            cnt = int(conn.execute("SELECT COUNT(*) FROM rate_limit_events WHERE bucket_key=? AND kind=?", (key, kind)).fetchone()[0])
+            if cnt >= max_requests:
+                raise RateLimitError(f"Rate limit exceeded ({max_requests} requests per {window_seconds}s).")
+            conn.execute("INSERT INTO rate_limit_events (bucket_key, kind, occurred_at) VALUES (?, ?, ?)", (key, kind, now))
+
+    def check_shared_auth_not_locked_out(self, key: str) -> None:
+        now = time.time()
+        with self._connect() as conn:
+            row = conn.execute("SELECT locked_until FROM rate_limit_locks WHERE bucket_key=?", (key,)).fetchone()
+            if row and float(row["locked_until"]) > now:
+                raise RateLimitError("Too many failed authentication attempts; temporarily locked out.", code="auth_lockout")
+
+    def record_shared_auth_failure(self, key: str, *, failure_limit: int = 5, lockout_seconds: int = 300) -> bool:
+        now = time.time()
+        cutoff = now - max(1, lockout_seconds)
+        locked = False
+        with self._immediate_tx() as conn:
+            conn.execute("DELETE FROM rate_limit_events WHERE bucket_key=? AND kind='auth_fail' AND occurred_at<=?", (key, cutoff))
+            conn.execute("INSERT INTO rate_limit_events (bucket_key, kind, occurred_at) VALUES (?, 'auth_fail', ?)", (key, now))
+            cnt = int(conn.execute("SELECT COUNT(*) FROM rate_limit_events WHERE bucket_key=? AND kind='auth_fail'", (key,)).fetchone()[0])
+            if cnt >= max(1, failure_limit):
+                conn.execute(
+                    "INSERT INTO rate_limit_locks (bucket_key, locked_until) VALUES (?, ?) ON CONFLICT (bucket_key) DO UPDATE SET locked_until=excluded.locked_until",
+                    (key, now + lockout_seconds),
+                )
+                conn.execute("DELETE FROM rate_limit_events WHERE bucket_key=? AND kind='auth_fail'", (key,))
+                locked = True
+        return locked
+
+    def clear_shared_auth_failures(self, key: str) -> None:
+        with self._immediate_tx() as conn:
+            conn.execute("DELETE FROM rate_limit_events WHERE bucket_key=? AND kind='auth_fail'", (key,))
+            conn.execute("DELETE FROM rate_limit_locks WHERE bucket_key=?", (key,))
+
+    # --- Organizations & Workspaces ---
     def create_organization(self, name: str, *, org_id: str | None = None, plan: str = "enterprise") -> dict[str, Any]:
         oid = org_id or f"org_{uuid.uuid4().hex[:12]}"
         now = datetime.now(timezone.utc).isoformat()
@@ -289,18 +471,48 @@ class GovernanceStore:
             conn.commit()
         return {"workspace_id": wid, "org_id": org_id, "name": name, "created_at": now}
 
-    def list_workspaces(self) -> list[dict[str, Any]]:
+    def list_workspaces(self, *, include_demo: bool = True) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            rows = conn.execute("SELECT workspace_id, org_id, name, created_at FROM workspaces ORDER BY created_at").fetchall()
+            if include_demo:
+                rows = conn.execute("SELECT workspace_id, org_id, name, created_at FROM workspaces ORDER BY created_at").fetchall()
+            else:
+                rows = conn.execute("SELECT workspace_id, org_id, name, created_at FROM workspaces WHERE workspace_id != 'ws_demo' ORDER BY created_at").fetchall()
             return [dict(r) for r in rows]
 
+    def list_accessible_workspaces(self, email: str | None) -> list[dict[str, Any]]:
+        norm = (email or "").strip().lower()
+        if not norm:
+            return []
+        with self._connect() as conn:
+            acct = conn.execute("SELECT role, workspace_id, active FROM auth_accounts WHERE email=?", (norm,)).fetchone()
+            if acct and not acct["active"]:
+                return []
+            if acct and acct["role"] == "admin":
+                rows = conn.execute("SELECT workspace_id, org_id, name, created_at FROM workspaces WHERE workspace_id != 'ws_demo' ORDER BY created_at").fetchall()
+                return [dict(r) for r in rows]
+            rows = conn.execute(
+                """
+                SELECT DISTINCT w.workspace_id, w.org_id, w.name, w.created_at
+                FROM workspaces w
+                LEFT JOIN users u ON u.workspace_id = w.workspace_id AND u.email = ? AND u.active = 1
+                LEFT JOIN auth_accounts a ON a.workspace_id = w.workspace_id AND a.email = ? AND a.active = 1
+                WHERE w.workspace_id != 'ws_demo' AND (u.user_id IS NOT NULL OR a.account_id IS NOT NULL)
+                ORDER BY w.created_at
+                """,
+                (norm, norm),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # --- RBAC & User Management ---
     def upsert_user(self, workspace_id: str, email: str, role: str, *, org_id: str = "org_default", active: bool = True) -> dict[str, Any]:
         if role not in ROLES_PERMISSIONS:
             raise ValueError(f"Invalid role: {role}")
         uid = f"usr_{uuid.uuid4().hex[:12]}"
         now = datetime.now(timezone.utc).isoformat()
         norm_email = email.strip().lower()
-        with self._connect() as conn:
+        with self._immediate_tx() as conn:
+            if not active:
+                self._ensure_another_admin_remains(conn, norm_email)
             conn.execute(
                 """
                 INSERT INTO users (user_id, org_id, workspace_id, email, role, active, created_at)
@@ -309,9 +521,104 @@ class GovernanceStore:
                 """,
                 (uid, org_id, workspace_id, norm_email, role, int(active), now),
             )
+            acct = conn.execute("SELECT account_id, workspace_id FROM auth_accounts WHERE email=?", (norm_email,)).fetchone()
+            if acct and acct["workspace_id"] == workspace_id:
+                conn.execute("UPDATE auth_accounts SET role=?, active=? WHERE account_id=?", (role, int(active), acct["account_id"]))
+                conn.execute("UPDATE auth_sessions SET role=? WHERE account_id=? AND revoked=0", (role, acct["account_id"]))
+                if not active:
+                    conn.execute("UPDATE auth_sessions SET revoked=1 WHERE account_id=?", (acct["account_id"],))
             row = conn.execute("SELECT * FROM users WHERE workspace_id=? AND email=?", (workspace_id, norm_email)).fetchone()
-            conn.commit()
             return dict(row)
+
+    def _ensure_another_admin_remains(self, conn: sqlite3.Connection, target_email: str) -> None:
+        target = conn.execute("SELECT account_id, role, active FROM auth_accounts WHERE email=?", (target_email,)).fetchone()
+        if target and target["role"] == "admin" and target["active"]:
+            other_admins = int(conn.execute(
+                "SELECT COUNT(*) FROM auth_accounts WHERE role='admin' AND active=1 AND email != ?",
+                (target_email,),
+            ).fetchone()[0])
+            if other_admins == 0:
+                raise AuthorizationError(
+                    "Cannot deactivate or demote the last active administrator account.",
+                    code="last_admin_protected",
+                    status_code=400,
+                )
+
+    def set_account_status(self, workspace_id: str, email: str, *, active: bool, actor: str) -> dict[str, Any]:
+        norm_email = (email or "").strip().lower()
+        with self._immediate_tx() as conn:
+            acct = conn.execute("SELECT * FROM auth_accounts WHERE email=?", (norm_email,)).fetchone()
+            if not acct:
+                raise ValueError("Account not found.")
+            if not active:
+                self._ensure_another_admin_remains(conn, norm_email)
+            conn.execute("UPDATE auth_accounts SET active=?, locked_until=NULL, failed_attempts=0 WHERE account_id=?", (int(active), acct["account_id"]))
+            conn.execute("UPDATE users SET active=? WHERE workspace_id=? AND email=?", (int(active), workspace_id, norm_email))
+            if not active:
+                conn.execute("UPDATE auth_sessions SET revoked=1 WHERE account_id=?", (acct["account_id"],))
+            updated = conn.execute("SELECT account_id, email, display_name, role, workspace_id, active FROM auth_accounts WHERE account_id=?", (acct["account_id"],)).fetchone()
+        self.record_audit_event(
+            workspace_id=workspace_id,
+            actor=actor,
+            event_type="account.status_change",
+            outcome="success",
+            resource=norm_email,
+            details={"active": bool(active)},
+        )
+        return dict(updated)
+
+    def set_account_role(self, workspace_id: str, email: str, *, role: str, actor: str) -> dict[str, Any]:
+        if role not in ROLES_PERMISSIONS:
+            raise ValueError(f"Invalid role: {role}")
+        norm_email = (email or "").strip().lower()
+        with self._immediate_tx() as conn:
+            acct = conn.execute("SELECT * FROM auth_accounts WHERE email=?", (norm_email,)).fetchone()
+            if not acct:
+                raise ValueError("Account not found.")
+            if role != "admin":
+                self._ensure_another_admin_remains(conn, norm_email)
+            conn.execute("UPDATE auth_accounts SET role=? WHERE account_id=?", (role, acct["account_id"]))
+            conn.execute("UPDATE auth_sessions SET revoked=1 WHERE account_id=?", (acct["account_id"],))
+            conn.execute(
+                """
+                INSERT INTO users (user_id, org_id, workspace_id, email, role, active, created_at)
+                VALUES (?, 'org_default', ?, ?, ?, ?, ?)
+                ON CONFLICT (workspace_id, email) DO UPDATE SET role=excluded.role
+                """,
+                (f"usr_{uuid.uuid4().hex[:12]}", workspace_id, norm_email, role, acct["active"], datetime.now(timezone.utc).isoformat()),
+            )
+            updated = conn.execute("SELECT account_id, email, display_name, role, workspace_id, active FROM auth_accounts WHERE account_id=?", (acct["account_id"],)).fetchone()
+        self.record_audit_event(
+            workspace_id=workspace_id,
+            actor=actor,
+            event_type="account.role_change",
+            outcome="success",
+            resource=norm_email,
+            details={"role": role},
+        )
+        return dict(updated)
+
+    def revoke_account_sessions(self, workspace_id: str, email: str, *, actor: str) -> int:
+        norm_email = (email or "").strip().lower()
+        with self._immediate_tx() as conn:
+            cur = conn.execute("UPDATE auth_sessions SET revoked=1 WHERE email=? AND revoked=0", (norm_email,))
+            count = int(cur.rowcount)
+        self.record_audit_event(
+            workspace_id=workspace_id,
+            actor=actor,
+            event_type="auth.sessions_revoked",
+            outcome="success",
+            resource=norm_email,
+            details={"revoked_count": count},
+        )
+        return count
+
+    def list_accounts(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT account_id, email, display_name, role, workspace_id, active, created_at, last_login_at FROM auth_accounts ORDER BY created_at"
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def list_users(self, workspace_id: str) -> list[dict[str, Any]]:
         with self._connect() as conn:
@@ -328,39 +635,93 @@ class GovernanceStore:
                 return None
             return str(row["role"])
 
-    def create_api_key(self, workspace_id: str, name: str, role: str = "analyst") -> dict[str, Any]:
+    def get_effective_role(self, workspace_id: str, email: str | None) -> str | None:
+        if not email or not email.strip():
+            return None
+        norm = email.strip().lower()
+        with self._connect() as conn:
+            acct = conn.execute("SELECT role, workspace_id, active FROM auth_accounts WHERE email=?", (norm,)).fetchone()
+            if acct and not acct["active"]:
+                return None
+            u = conn.execute("SELECT role, active FROM users WHERE workspace_id=? AND email=?", (workspace_id, norm)).fetchone()
+            if u is not None:
+                return str(u["role"]) if u["active"] else None
+            if acct and (acct["workspace_id"] == workspace_id or acct["role"] == "admin"):
+                return str(acct["role"])
+            return None
+
+    def assert_workspace_permission(self, workspace_id: str, email: str | None, permission: str) -> str:
+        role = self.get_effective_role(workspace_id, email)
+        if not role:
+            self.record_audit_event(
+                workspace_id=workspace_id,
+                actor=email,
+                event_type="authz.denied",
+                outcome="denied",
+                resource=workspace_id,
+                details={"permission": permission, "reason": "no_workspace_membership"},
+            )
+            raise AuthorizationError(
+                "Access denied: your account does not have permission to access this workspace.",
+                code="workspace_access_denied",
+                status_code=403,
+            )
+        try:
+            require_permission(role, permission)
+        except AuthorizationError:
+            self.record_audit_event(
+                workspace_id=workspace_id,
+                actor=email,
+                event_type="authz.denied",
+                outcome="denied",
+                resource=workspace_id,
+                details={"permission": permission, "role": role},
+            )
+            raise
+        return role
+
+    # --- API Keys ---
+    def create_api_key(self, workspace_id: str, name: str, role: str = "analyst", *, expires_days: int | None = None) -> dict[str, Any]:
         if role not in ROLES_PERMISSIONS:
             raise ValueError(f"Invalid role: {role}")
         plaintext = f"sg_live_{secrets.token_urlsafe(24)}"
         prefix = plaintext[:14]
         key_hash = hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
         kid = f"key_{uuid.uuid4().hex[:12]}"
-        now = datetime.now(timezone.utc).isoformat()
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        expires_at = (now_dt + timedelta(days=max(1, expires_days))).isoformat() if expires_days else None
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO api_keys (key_id, workspace_id, name, key_prefix, key_hash, role, revoked, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
-                (kid, workspace_id, name, prefix, key_hash, role, now),
+                "INSERT INTO api_keys (key_id, workspace_id, name, key_prefix, key_hash, role, revoked, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                (kid, workspace_id, name, prefix, key_hash, role, expires_at, now),
             )
             conn.commit()
-        return {"key_id": kid, "workspace_id": workspace_id, "name": name, "prefix": prefix, "role": role, "token": plaintext, "created_at": now}
+        return {
+            "key_id": kid, "workspace_id": workspace_id, "name": name, "prefix": prefix,
+            "role": role, "token": plaintext, "expires_at": expires_at, "created_at": now,
+        }
 
     def authenticate_api_key(self, token: str) -> dict[str, Any] | None:
         if not token:
             return None
         key_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        now = datetime.now(timezone.utc)
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT key_id, workspace_id, name, role, revoked FROM api_keys WHERE key_hash=?",
+                "SELECT key_id, workspace_id, name, role, revoked, expires_at FROM api_keys WHERE key_hash=?",
                 (key_hash,),
             ).fetchone()
             if not row or row["revoked"]:
+                return None
+            if row["expires_at"] and now >= datetime.fromisoformat(row["expires_at"]):
                 return None
             return dict(row)
 
     def list_api_keys(self, workspace_id: str) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT key_id, workspace_id, name, key_prefix, role, revoked, created_at FROM api_keys WHERE workspace_id=? ORDER BY created_at DESC",
+                "SELECT key_id, workspace_id, name, key_prefix, role, revoked, expires_at, created_at FROM api_keys WHERE workspace_id=? ORDER BY created_at DESC",
                 (workspace_id,),
             ).fetchall()
             return [dict(r) for r in rows]
@@ -371,13 +732,15 @@ class GovernanceStore:
             conn.commit()
             return cur.rowcount > 0
 
+    # --- DB Connections & Schemas ---
     def register_connection(self, workspace_id: str, name: str, db_type: str, config: dict[str, Any], *, actor: str | None = None) -> dict[str, Any]:
         cid = f"conn_{uuid.uuid4().hex[:12]}"
         now = datetime.now(timezone.utc).isoformat()
+        safe_cfg = sanitize_connection_config(db_type, config)
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO db_connections (connection_id, workspace_id, name, db_type, config_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (cid, workspace_id, name, db_type.lower(), json.dumps(config), actor, now),
+                (cid, workspace_id, name, db_type.lower(), json.dumps(safe_cfg), actor, now),
             )
             conn.commit()
         return {"connection_id": cid, "workspace_id": workspace_id, "name": name, "db_type": db_type.lower(), "created_at": now}
@@ -429,6 +792,7 @@ class GovernanceStore:
             row = conn.execute("SELECT ddl FROM registered_schemas WHERE workspace_id=? AND name=?", (workspace_id, name)).fetchone()
             return str(row["ddl"]) if row else None
 
+    # --- Policies ---
     def get_policy(self, workspace_id: str) -> QueryPolicy:
         with self._connect() as conn:
             row = conn.execute("SELECT policy_json FROM policies WHERE workspace_id=?", (workspace_id,)).fetchone()
@@ -451,6 +815,7 @@ class GovernanceStore:
             conn.commit()
         return policy
 
+    # --- Runs, Analytics & Audit ---
     def record_query_run(
         self,
         *,
@@ -595,9 +960,13 @@ class GovernanceStore:
         with self._connect() as conn:
             c1 = conn.execute("DELETE FROM query_runs WHERE workspace_id=? AND created_at < ?", (workspace_id, cutoff)).rowcount
             c2 = conn.execute("DELETE FROM audit_events WHERE workspace_id=? AND occurred_at < ?", (workspace_id, cutoff)).rowcount
+            now_iso = datetime.now(timezone.utc).isoformat()
+            c3 = conn.execute("DELETE FROM auth_sessions WHERE expires_at < ? OR revoked = 1", (now_iso,)).rowcount
+            c4 = conn.execute("DELETE FROM password_reset_tokens WHERE expires_at < ? OR used = 1", (now_iso,)).rowcount
             conn.commit()
-            return int(c1 + c2)
+            return int(c1 + c2 + c3 + c4)
 
+    # --- Hardened Password Hashing, Sessions & Account Lifecycle ---
     @staticmethod
     def _hash_password(password: str) -> str:
         salt = secrets.token_bytes(16)
@@ -617,12 +986,24 @@ class GovernanceStore:
         except Exception:
             return False
 
+    def has_active_admin(self) -> bool:
+        with self._connect() as conn:
+            row = conn.execute("SELECT 1 FROM auth_accounts WHERE role='admin' AND active=1 LIMIT 1").fetchone()
+            return row is not None
+
+    def is_admin_bootstrapped(self) -> bool:
+        with self._connect() as conn:
+            state = conn.execute("SELECT 1 FROM system_state WHERE key='admin_bootstrap_consumed'").fetchone()
+            if state is not None:
+                return True
+            return conn.execute("SELECT 1 FROM auth_accounts WHERE role='admin' AND active=1 LIMIT 1").fetchone() is not None
+
     def _mint_session(self, conn: sqlite3.Connection, account: sqlite3.Row, *, remember_hours: int = 24) -> dict[str, Any]:
         raw_token = secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
         sid = f"ses_{uuid.uuid4().hex[:12]}"
         now = datetime.now(timezone.utc)
-        expires = (now + timedelta(hours=max(1, remember_hours))).isoformat()
+        expires = (now + timedelta(hours=max(1, min(remember_hours, 168)))).isoformat()
         conn.execute(
             """
             INSERT INTO auth_sessions (session_id, session_hash, account_id, email, display_name, role, workspace_id, expires_at, revoked, created_at)
@@ -645,6 +1026,91 @@ class GovernanceStore:
             "expires_at": expires,
         }
 
+    def bootstrap_admin(
+        self,
+        email: str,
+        password: str,
+        *,
+        bootstrap_token: str,
+        display_name: str = "Administrator",
+        workspace_id: str = "ws_default",
+    ) -> dict[str, Any]:
+        """Atomically initialize the first administrator using a one-time SQLGUARD_ADMIN_BOOTSTRAP_TOKEN."""
+        expected = os.getenv("SQLGUARD_ADMIN_BOOTSTRAP_TOKEN", "").strip()
+        if len(expected) < 16:
+            raise AuthorizationError(
+                "Administrator bootstrap token is not configured on the server.",
+                code="bootstrap_disabled",
+                status_code=403,
+            )
+        if not hmac.compare_digest(bootstrap_token or "", expected):
+            self.record_audit_event(
+                workspace_id=workspace_id,
+                actor=(email or "").strip().lower() or None,
+                event_type="account.admin_bootstrap",
+                outcome="denied",
+                resource="bootstrap",
+                details={"reason": "invalid_bootstrap_token"},
+            )
+            raise AuthorizationError("Invalid administrator bootstrap token.", code="invalid_bootstrap_token", status_code=403)
+
+        norm_email = (email or "").strip().lower()
+        if "@" not in norm_email or "." not in norm_email.split("@", 1)[-1]:
+            raise ValueError("Please enter a valid work email address.")
+        validate_password_strength(password, email=norm_email)
+        clean_name = (display_name or norm_email.split("@", 1)[0]).strip()[:120]
+        pw_hash = self._hash_password(password)
+        aid = f"acc_{uuid.uuid4().hex[:12]}"
+        now = datetime.now(timezone.utc).isoformat()
+        tok_hash = hashlib.sha256(expected.encode("utf-8")).hexdigest()
+
+        with self._immediate_tx() as conn:
+            if conn.execute("SELECT 1 FROM system_state WHERE key='admin_bootstrap_consumed'").fetchone():
+                raise AuthorizationError(
+                    "Initial administrator bootstrap has already been completed.",
+                    code="bootstrap_already_completed",
+                    status_code=409,
+                )
+            if conn.execute("SELECT 1 FROM auth_accounts WHERE role='admin' AND active=1").fetchone():
+                raise AuthorizationError(
+                    "An active administrator account already exists.",
+                    code="admin_already_exists",
+                    status_code=409,
+                )
+            if conn.execute("SELECT 1 FROM auth_accounts WHERE email=?", (norm_email,)).fetchone():
+                raise ValueError("An account with this email already exists.")
+            conn.execute(
+                """
+                INSERT INTO auth_accounts (account_id, email, display_name, password_hash, role, workspace_id, active, failed_attempts, created_at, last_login_at)
+                VALUES (?, ?, ?, ?, 'admin', ?, 1, 0, ?, ?)
+                """,
+                (aid, norm_email, clean_name, pw_hash, workspace_id, now, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO users (user_id, org_id, workspace_id, email, role, active, created_at)
+                VALUES (?, 'org_default', ?, ?, 'admin', 1, ?)
+                ON CONFLICT (workspace_id, email) DO UPDATE SET role='admin', active=1
+                """,
+                (f"usr_{uuid.uuid4().hex[:12]}", workspace_id, norm_email, now),
+            )
+            conn.execute(
+                "INSERT INTO system_state (key, value_json, updated_at) VALUES ('admin_bootstrap_consumed', ?, ?)",
+                (json.dumps({"consumed_by": norm_email, "token_sha256": tok_hash, "consumed_at": now}), now),
+            )
+            account_row = conn.execute("SELECT * FROM auth_accounts WHERE account_id=?", (aid,)).fetchone()
+            session_info = self._mint_session(conn, account_row)
+
+        self.record_audit_event(
+            workspace_id=workspace_id,
+            actor=norm_email,
+            event_type="account.admin_bootstrap",
+            outcome="success",
+            resource=aid,
+            details={"role": "admin"},
+        )
+        return session_info
+
     def register_account(
         self,
         email: str,
@@ -652,25 +1118,21 @@ class GovernanceStore:
         *,
         display_name: str = "",
         workspace_id: str = "ws_default",
-        role: str | None = None,
     ) -> dict[str, Any]:
+        """Public self-registration: ALWAYS assigns standard non-admin 'analyst' role."""
         norm_email = (email or "").strip().lower()
         if "@" not in norm_email or "." not in norm_email.split("@", 1)[-1]:
             raise ValueError("Please enter a valid work email address.")
-        if len(password or "") < 8:
-            raise ValueError("Password must be at least 8 characters long.")
+        validate_password_strength(password, email=norm_email)
         clean_name = (display_name or norm_email.split("@", 1)[0]).strip()[:120]
         pw_hash = self._hash_password(password)
         aid = f"acc_{uuid.uuid4().hex[:12]}"
         now = datetime.now(timezone.utc).isoformat()
+        assigned_role = "analyst"
 
-        with self._connect() as conn:
+        with self._immediate_tx() as conn:
             if conn.execute("SELECT 1 FROM auth_accounts WHERE email=?", (norm_email,)).fetchone():
-                raise ValueError("An account with this email already exists. Please sign in instead.")
-            existing_count = conn.execute("SELECT COUNT(*) FROM auth_accounts").fetchone()[0]
-            assigned_role = role or ("admin" if existing_count == 0 else "analyst")
-            if assigned_role not in ROLES_PERMISSIONS:
-                raise ValueError(f"Invalid role: {assigned_role}")
+                raise ValueError("Unable to register account with this email address. Please sign in or contact your administrator.")
             conn.execute(
                 """
                 INSERT INTO auth_accounts (account_id, email, display_name, password_hash, role, workspace_id, active, failed_attempts, created_at, last_login_at)
@@ -688,7 +1150,6 @@ class GovernanceStore:
             )
             account_row = conn.execute("SELECT * FROM auth_accounts WHERE account_id=?", (aid,)).fetchone()
             session_info = self._mint_session(conn, account_row)
-            conn.commit()
 
         self.record_audit_event(
             workspace_id=workspace_id,
@@ -703,48 +1164,75 @@ class GovernanceStore:
     def authenticate_account(self, email: str, password: str, *, remember_hours: int = 24) -> dict[str, Any]:
         norm_email = (email or "").strip().lower()
         now = datetime.now(timezone.utc)
-        with self._connect() as conn:
+        throttle_key = f"login:{norm_email}"
+        self.check_shared_auth_not_locked_out(throttle_key)
+
+        denied_exc: AuthorizationError | None = None
+        denied_audit: dict[str, Any] | None = None
+        locked_hit = False
+        session_info: dict[str, Any] | None = None
+        acct_ws = "ws_default"
+        acct_id = "auth"
+
+        with self._immediate_tx() as conn:
             row = conn.execute("SELECT * FROM auth_accounts WHERE email=?", (norm_email,)).fetchone()
             if not row:
-                raise AuthorizationError("Invalid email or password.", code="invalid_credentials")
-            if not row["active"]:
-                raise AuthorizationError("This account has been deactivated by an administrator.", code="account_inactive")
-            if row["locked_until"]:
-                locked_dt = datetime.fromisoformat(row["locked_until"])
-                if now < locked_dt:
-                    raise AuthorizationError("Account temporarily locked due to repeated failed sign-in attempts. Try again in a few minutes.", code="account_locked")
-            if not self._verify_password(password or "", row["password_hash"]):
+                self._verify_password(password or "", _DUMMY_PASSWORD_HASH)
+                denied_exc = AuthorizationError("Invalid email or password.", code="invalid_credentials")
+                denied_audit = {"reason": "invalid_credentials"}
+            elif row["locked_until"] and now < datetime.fromisoformat(row["locked_until"]):
+                acct_ws, acct_id = row["workspace_id"], row["account_id"]
+                denied_exc = AuthorizationError(
+                    "Account temporarily locked due to repeated failed sign-in attempts. Try again in a few minutes.",
+                    code="account_locked",
+                )
+            elif not row["active"]:
+                acct_ws, acct_id = row["workspace_id"], row["account_id"]
+                self._verify_password(password or "", _DUMMY_PASSWORD_HASH)
+                denied_exc = AuthorizationError("Invalid email or password.", code="invalid_credentials")
+                denied_audit = {"reason": "account_inactive"}
+            elif not self._verify_password(password or "", row["password_hash"]):
+                acct_ws, acct_id = row["workspace_id"], row["account_id"]
                 fails = int(row["failed_attempts"]) + 1
                 locked_until = (now + timedelta(minutes=5)).isoformat() if fails >= 5 else None
                 conn.execute(
                     "UPDATE auth_accounts SET failed_attempts=?, locked_until=? WHERE account_id=?",
                     (0 if locked_until else fails, locked_until, row["account_id"]),
                 )
-                conn.commit()
+                locked_hit = True
+                denied_exc = AuthorizationError("Invalid email or password.", code="invalid_credentials")
+                denied_audit = {"reason": "invalid_password", "locked": bool(locked_until)}
+            else:
+                acct_ws, acct_id = row["workspace_id"], row["account_id"]
+                conn.execute(
+                    "UPDATE auth_accounts SET failed_attempts=0, locked_until=NULL, last_login_at=? WHERE account_id=?",
+                    (now.isoformat(), row["account_id"]),
+                )
+                session_info = self._mint_session(conn, row, remember_hours=remember_hours)
+
+        if denied_exc is not None:
+            if locked_hit or (denied_audit and denied_audit.get("reason") == "invalid_credentials"):
+                self.record_shared_auth_failure(throttle_key, failure_limit=10, lockout_seconds=300)
+            if denied_audit is not None:
                 self.record_audit_event(
-                    workspace_id=row["workspace_id"],
-                    actor=norm_email,
+                    workspace_id=acct_ws,
+                    actor=norm_email or None,
                     event_type="auth.login",
                     outcome="denied",
-                    resource=row["account_id"],
-                    details={"reason": "invalid_password", "locked": bool(locked_until)},
+                    resource=acct_id,
+                    details=denied_audit,
                 )
-                raise AuthorizationError("Invalid email or password.", code="invalid_credentials")
+            raise denied_exc
 
-            conn.execute(
-                "UPDATE auth_accounts SET failed_attempts=0, locked_until=NULL, last_login_at=? WHERE account_id=?",
-                (now.isoformat(), row["account_id"]),
-            )
-            session_info = self._mint_session(conn, row, remember_hours=remember_hours)
-            conn.commit()
-
+        self.clear_shared_auth_failures(throttle_key)
         self.record_audit_event(
-            workspace_id=row["workspace_id"],
+            workspace_id=acct_ws,
             actor=norm_email,
             event_type="auth.login",
             outcome="success",
-            resource=row["account_id"],
+            resource=acct_id,
         )
+        assert session_info is not None
         return session_info
 
     def validate_session(self, session_token: str | None) -> dict[str, Any] | None:
@@ -755,7 +1243,7 @@ class GovernanceStore:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT s.*, a.active AS account_active
+                SELECT s.*, a.active AS account_active, a.role AS current_role
                 FROM auth_sessions s
                 JOIN auth_accounts a ON a.account_id = s.account_id
                 WHERE s.session_hash=?
@@ -766,7 +1254,9 @@ class GovernanceStore:
                 return None
             if now >= datetime.fromisoformat(row["expires_at"]):
                 return None
-            return dict(row)
+            out = dict(row)
+            out["role"] = out.pop("current_role", out["role"])
+            return out
 
     def revoke_session(self, session_token: str | None) -> bool:
         if not session_token:
@@ -786,17 +1276,29 @@ class GovernanceStore:
             )
         return cur.rowcount > 0
 
-    def change_password(self, email: str, current_password: str, new_password: str) -> None:
+    def change_password(
+        self,
+        email: str,
+        current_password: str,
+        new_password: str,
+        *,
+        keep_session_token: str | None = None,
+    ) -> None:
         norm_email = (email or "").strip().lower()
-        if len(new_password or "") < 8:
-            raise ValueError("New password must be at least 8 characters long.")
-        with self._connect() as conn:
+        validate_password_strength(new_password, email=norm_email)
+        if current_password == new_password:
+            raise ValueError("New password must differ from your current password.")
+        keep_hash = hashlib.sha256(keep_session_token.encode("utf-8")).hexdigest() if keep_session_token else None
+        with self._immediate_tx() as conn:
             row = conn.execute("SELECT * FROM auth_accounts WHERE email=?", (norm_email,)).fetchone()
-            if not row or not self._verify_password(current_password or "", row["password_hash"]):
+            if not row or not row["active"] or not self._verify_password(current_password or "", row["password_hash"]):
                 raise AuthorizationError("Current password is incorrect.", code="invalid_credentials")
             new_hash = self._hash_password(new_password)
             conn.execute("UPDATE auth_accounts SET password_hash=? WHERE account_id=?", (new_hash, row["account_id"]))
-            conn.commit()
+            if keep_hash:
+                conn.execute("UPDATE auth_sessions SET revoked=1 WHERE account_id=? AND session_hash!=?", (row["account_id"], keep_hash))
+            else:
+                conn.execute("UPDATE auth_sessions SET revoked=1 WHERE account_id=?", (row["account_id"],))
         self.record_audit_event(
             workspace_id=row["workspace_id"],
             actor=norm_email,
@@ -804,3 +1306,76 @@ class GovernanceStore:
             outcome="success",
             resource=row["account_id"],
         )
+
+    # --- Single-Use Password Recovery Tokens (Admin-assisted or Email-backed) ---
+    def create_password_reset_token(
+        self,
+        email: str,
+        *,
+        actor: str,
+        ttl_minutes: int = 30,
+    ) -> dict[str, Any]:
+        norm_email = (email or "").strip().lower()
+        raw_token = f"sgr_{secrets.token_urlsafe(24)}"
+        tok_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        tid = f"rst_{uuid.uuid4().hex[:12]}"
+        now = datetime.now(timezone.utc)
+        expires = (now + timedelta(minutes=max(5, min(ttl_minutes, 60)))).isoformat()
+
+        with self._immediate_tx() as conn:
+            row = conn.execute("SELECT account_id, workspace_id, active FROM auth_accounts WHERE email=?", (norm_email,)).fetchone()
+            if not row or not row["active"]:
+                raise ValueError("Active account not found for password recovery.")
+            conn.execute("UPDATE password_reset_tokens SET used=1 WHERE account_id=? AND used=0", (row["account_id"],))
+            conn.execute(
+                """
+                INSERT INTO password_reset_tokens (token_id, token_hash, account_id, email, created_by, expires_at, used, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+                """,
+                (tid, tok_hash, row["account_id"], norm_email, actor, expires, now.isoformat()),
+            )
+            ws_id = row["workspace_id"]
+        self.record_audit_event(
+            workspace_id=ws_id,
+            actor=actor,
+            event_type="account.password_reset_requested",
+            outcome="success",
+            resource=norm_email,
+            details={"token_id": tid, "expires_at": expires},
+        )
+        return {"token_id": tid, "email": norm_email, "reset_token": raw_token, "expires_at": expires}
+
+    def complete_password_reset(self, reset_token: str, new_password: str) -> dict[str, Any]:
+        if not reset_token or not reset_token.strip():
+            raise AuthorizationError("Invalid or expired password reset token.", code="invalid_reset_token")
+        tok_hash = hashlib.sha256(reset_token.strip().encode("utf-8")).hexdigest()
+        now = datetime.now(timezone.utc)
+        self.check_shared_rate_limit(f"pwreset:{tok_hash[:12]}", max_requests=5, window_seconds=300, kind="pwreset")
+
+        with self._immediate_tx() as conn:
+            tok = conn.execute("SELECT * FROM password_reset_tokens WHERE token_hash=?", (tok_hash,)).fetchone()
+            if not tok or tok["used"] or now >= datetime.fromisoformat(tok["expires_at"]):
+                raise AuthorizationError("Invalid or expired password reset token.", code="invalid_reset_token")
+            acct = conn.execute("SELECT * FROM auth_accounts WHERE account_id=?", (tok["account_id"],)).fetchone()
+            if not acct or not acct["active"]:
+                raise AuthorizationError("Invalid or expired password reset token.", code="invalid_reset_token")
+            validate_password_strength(new_password, email=acct["email"])
+            new_hash = self._hash_password(new_password)
+            conn.execute("UPDATE password_reset_tokens SET used=1 WHERE token_id=?", (tok["token_id"],))
+            conn.execute(
+                "UPDATE auth_accounts SET password_hash=?, failed_attempts=0, locked_until=NULL WHERE account_id=?",
+                (new_hash, acct["account_id"]),
+            )
+            conn.execute("UPDATE auth_sessions SET revoked=1 WHERE account_id=?", (acct["account_id"],))
+            ws_id = acct["workspace_id"]
+            email = acct["email"]
+            aid = acct["account_id"]
+
+        self.record_audit_event(
+            workspace_id=ws_id,
+            actor=email,
+            event_type="account.password_reset_completed",
+            outcome="success",
+            resource=aid,
+        )
+        return {"email": email, "reset": True}

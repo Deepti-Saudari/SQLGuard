@@ -10,6 +10,7 @@ from typing import Any
 from pydantic import BaseModel, Field, ValidationError
 
 from .exceptions import LLMProviderError
+from .logging_utils import redact_secrets
 
 
 class LLMReviewPayload(BaseModel):
@@ -52,6 +53,7 @@ def validate_structured_output(raw_dict: dict[str, Any], schema_type: str) -> di
 
 
 def _post_json(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: float = 45.0) -> dict[str, Any]:
+    bounded_timeout = min(max(1.0, float(timeout)), 60.0)
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -59,10 +61,11 @@ def _post_json(url: str, headers: dict[str, str], payload: dict[str, Any], timeo
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=bounded_timeout) as resp:
             return json.loads(resp.read())
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-        raise LLMProviderError(f"LLM provider HTTP call failed: {exc}") from exc
+        safe_msg = redact_secrets(str(exc))
+        raise LLMProviderError(f"LLM provider HTTP call failed ({type(exc).__name__}): {safe_msg}") from exc
 
 
 def call_provider_json(
@@ -130,10 +133,10 @@ def call_provider_json(
     elif prov in {"gemini", "google"}:
         chosen_model = model or "gemini-2.0-flash"
         root = base_url.rstrip("/") if "generativelanguage.googleapis.com" in base_url else "https://generativelanguage.googleapis.com/v1beta"
-        endpoint = f"{root}/models/{chosen_model}:generateContent?key={api_key}"
+        endpoint = f"{root}/models/{chosen_model}:generateContent"
         body = _post_json(
             endpoint,
-            {},
+            {"x-goog-api-key": api_key},
             {
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
                 "contents": [{"role": "user", "parts": [{"text": user_content}]}],

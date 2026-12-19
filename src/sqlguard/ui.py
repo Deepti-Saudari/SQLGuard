@@ -14,9 +14,12 @@ import streamlit as st
 from . import SQLGuard
 from .access import database_url_for_identity
 from .audit import AuditUnavailable, record_event
+from .config import ConfigurationError, validate_production_config
 from .core import get_database_schema
 from .demo import create_demo_database
+from .exceptions import AuthorizationError
 from .governance import GovernanceStore, QueryPolicy, evaluate_query_policy
+from .logging_utils import redact_secrets
 from .parser import parse_single_select
 
 
@@ -888,7 +891,12 @@ def _login_screen(auth_config) -> None:
             st.error("Organization OIDC sign-in is required, but `[auth]` has not been configured in Streamlit secrets.")
         else:
             store = _gov_store()
-            tab_in, tab_up = st.tabs(["Sign In", "Create Account"])
+            needs_bootstrap = not store.is_admin_bootstrapped()
+            tab_labels = ["Sign In", "Create Account", "Reset Password"]
+            if needs_bootstrap:
+                tab_labels.append("Bootstrap Admin")
+            tabs = st.tabs(tab_labels)
+            tab_in, tab_up, tab_rst = tabs[0], tabs[1], tabs[2]
             with tab_in:
                 with st.form("local_login_form", border=False):
                     login_email = st.text_input("Work Email", placeholder="you@company.com", key="login_email_input")
@@ -903,14 +911,15 @@ def _login_screen(auth_config) -> None:
                         st.session_state["sqlguard_user_role"] = sess["role"]
                         st.session_state["sqlguard_display_name"] = sess["display_name"]
                         st.session_state["active_workspace_id"] = sess["workspace_id"]
+                        st.session_state["sqlguard_demo_access"] = False
                         st.rerun()
                     except Exception as exc:
-                        st.error(str(exc))
+                        st.error(redact_secrets(str(exc)))
             with tab_up:
                 with st.form("local_signup_form", border=False):
                     reg_name = st.text_input("Full Name", placeholder="Ada Lovelace", key="reg_name_input")
                     reg_email = st.text_input("Work Email", placeholder="you@company.com", key="reg_email_input")
-                    reg_pw = st.text_input("Password (min 8 characters)", type="password", placeholder="Create a strong password", key="reg_pw_input")
+                    reg_pw = st.text_input("Password (min 10 chars, mixed types)", type="password", placeholder="Create a strong password", key="reg_pw_input")
                     reg_pw2 = st.text_input("Confirm Password", type="password", placeholder="Re-enter password", key="reg_pw2_input")
                     sign_up_btn = st.form_submit_button("Create Account  →", type="primary", use_container_width=True)
                 if sign_up_btn:
@@ -924,13 +933,50 @@ def _login_screen(auth_config) -> None:
                             st.session_state["sqlguard_user_role"] = sess["role"]
                             st.session_state["sqlguard_display_name"] = sess["display_name"]
                             st.session_state["active_workspace_id"] = sess["workspace_id"]
+                            st.session_state["sqlguard_demo_access"] = False
                             st.rerun()
                         except Exception as exc:
-                            st.error(str(exc))
+                            st.error(redact_secrets(str(exc)))
+            with tab_rst:
+                with st.form("local_reset_form", border=False):
+                    rst_token = st.text_input("Single-Use Recovery Token", type="password", placeholder="Issued by your administrator", key="rst_token_input")
+                    rst_pw = st.text_input("New Password (min 10 chars)", type="password", key="rst_pw_input")
+                    rst_pw2 = st.text_input("Confirm New Password", type="password", key="rst_pw2_input")
+                    rst_btn = st.form_submit_button("Reset Password  →", use_container_width=True)
+                if rst_btn:
+                    if rst_pw != rst_pw2:
+                        st.error("Passwords do not match.")
+                    else:
+                        try:
+                            store.complete_password_reset(rst_token, rst_pw)
+                            st.success("Password reset complete. Sign in with your new password.")
+                        except Exception as exc:
+                            st.error(redact_secrets(str(exc)))
+            if needs_bootstrap:
+                with tabs[3]:
+                    st.caption("First-time setup: enter the server's one-time `SQLGUARD_ADMIN_BOOTSTRAP_TOKEN` to initialize the administrator account.")
+                    with st.form("admin_bootstrap_form", border=False):
+                        boot_name = st.text_input("Admin Name", value="Administrator", key="boot_name_input")
+                        boot_email = st.text_input("Admin Email", placeholder="admin@company.com", key="boot_email_input")
+                        boot_pw = st.text_input("Admin Password (min 10 chars)", type="password", key="boot_pw_input")
+                        boot_tok = st.text_input("One-Time Bootstrap Token", type="password", key="boot_tok_input")
+                        boot_btn = st.form_submit_button("Initialize Administrator  →", type="primary", use_container_width=True)
+                    if boot_btn:
+                        try:
+                            sess = store.bootstrap_admin(boot_email, boot_pw, bootstrap_token=boot_tok, display_name=boot_name)
+                            st.session_state["sqlguard_session_token"] = sess["session_token"]
+                            st.session_state["sqlguard_identity"] = sess["email"]
+                            st.session_state["sqlguard_user_role"] = sess["role"]
+                            st.session_state["sqlguard_display_name"] = sess["display_name"]
+                            st.session_state["active_workspace_id"] = sess["workspace_id"]
+                            st.session_state["sqlguard_demo_access"] = False
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(redact_secrets(str(exc)))
 
             st.divider()
             st.button("Explore Demo Sandbox without account  →", use_container_width=True, on_click=_enter_demo, key="demo_login")
-            st.markdown('<div class="sg-login-note">Credentials use salted PBKDF2-HMAC-SHA256 hashes (210,000 iterations) with server-side session tokens and brute-force lockout.</div>', unsafe_allow_html=True)
+            st.markdown('<div class="sg-login-note">Credentials use salted PBKDF2-HMAC-SHA256 hashes (210,000 iterations) with server-side SHA-256 session tokens and brute-force lockout.</div>', unsafe_allow_html=True)
     st.markdown('<div class="sg-footer"><span>SQLGUARD / SEMANTIC SQL FIREWALL</span><span>READ-ONLY EXECUTION · CALIBRATED ML + SELECTIVE LLM</span></div>', unsafe_allow_html=True)
 
 
@@ -1006,6 +1052,7 @@ def _identity_gate() -> tuple[bool, str | None]:
             st.session_state["sqlguard_scim_groups"] = [group.get("display", "") for group in profile.get("groups", []) if group.get("display")]
         _audit_once("identity.access", "success", str(identity or ""), "authenticated")
         st.session_state["sqlguard_identity"] = str(identity or "")
+        st.session_state["sqlguard_auth_provider"] = "oidc"
         return False, str(identity) if identity else None
 
     session_token = st.session_state.get("sqlguard_session_token")
@@ -1015,12 +1062,15 @@ def _identity_gate() -> tuple[bool, str | None]:
             st.session_state["sqlguard_identity"] = session["email"]
             st.session_state["sqlguard_user_role"] = session["role"]
             st.session_state["sqlguard_display_name"] = session["display_name"]
+            st.session_state["sqlguard_auth_provider"] = "local"
             return False, session["email"]
         _clear_workspace_session()
 
     if not st.session_state.get("sqlguard_demo_access"):
         _login_screen(None)
         st.stop()
+    st.session_state["active_workspace_id"] = "ws_demo"
+    st.session_state["sqlguard_auth_provider"] = "demo"
     return True, "Demo analyst"
 
 
@@ -1068,13 +1118,25 @@ def _source_picker(database_url: str | None, identity: str | None, user_database
         st.divider()
         st.markdown('<span class="sg-label">Workspace</span>', unsafe_allow_html=True)
         store = _gov_store()
-        workspaces = store.list_workspaces()
-        ws_map = {w["name"]: w["workspace_id"] for w in workspaces}
-        ws_names = list(ws_map.keys())
-        cur_ws_id = st.session_state.get("active_workspace_id", "ws_default")
-        cur_ws_name = next((w["name"] for w in workspaces if w["workspace_id"] == cur_ws_id), ws_names[0])
-        chosen_ws = st.selectbox("Active workspace", ws_names, index=ws_names.index(cur_ws_name), label_visibility="collapsed")
-        st.session_state["active_workspace_id"] = ws_map[chosen_ws]
+        is_demo = bool(st.session_state.get("sqlguard_demo_access")) and not st.session_state.get("sqlguard_session_token")
+        if is_demo:
+            st.session_state["active_workspace_id"] = "ws_demo"
+            st.caption("Sandbox · Demo Workspace (`ws_demo`)")
+        else:
+            workspaces = store.list_accessible_workspaces(identity)
+            if not workspaces and st.session_state.get("sqlguard_auth_provider") == "oidc":
+                workspaces = store.list_workspaces(include_demo=False)
+            if not workspaces:
+                st.error("Your account has no active workspace assignments. Ask an administrator for access.")
+                st.stop()
+            ws_map = {w["name"]: w["workspace_id"] for w in workspaces}
+            ws_names = list(ws_map.keys())
+            cur_ws_id = st.session_state.get("active_workspace_id", workspaces[0]["workspace_id"])
+            if cur_ws_id not in ws_map.values():
+                cur_ws_id = workspaces[0]["workspace_id"]
+            cur_ws_name = next((w["name"] for w in workspaces if w["workspace_id"] == cur_ws_id), ws_names[0])
+            chosen_ws = st.selectbox("Active workspace", ws_names, index=ws_names.index(cur_ws_name), label_visibility="collapsed")
+            st.session_state["active_workspace_id"] = ws_map[chosen_ws]
 
         st.markdown('<span class="sg-label">Data source</span>', unsafe_allow_html=True)
         if database_url or user_database_urls or group_database_urls or require_user_url or require_group_url:
@@ -1175,13 +1237,18 @@ def _source_picker(database_url: str | None, identity: str | None, user_database
             with st.expander("Account security"):
                 with st.form("change_pw_form", border=False):
                     cur_pw = st.text_input("Current password", type="password", key="chg_cur_pw")
-                    new_pw = st.text_input("New password", type="password", key="chg_new_pw")
+                    new_pw = st.text_input("New password (min 10 chars)", type="password", key="chg_new_pw")
                     if st.form_submit_button("Update Password", use_container_width=True):
                         try:
-                            store.change_password(identity, cur_pw, new_pw)
-                            st.success("Password updated.")
+                            store.change_password(
+                                identity,
+                                cur_pw,
+                                new_pw,
+                                keep_session_token=st.session_state.get("sqlguard_session_token"),
+                            )
+                            st.success("Password updated. Other active sessions were signed out.")
                         except Exception as exc:
-                            st.error(str(exc))
+                            st.error(redact_secrets(str(exc)))
 
         if st.button("Sign out", use_container_width=True, key="sign_out"):
             if st.session_state.get("sqlguard_demo_access") or st.session_state.get("sqlguard_session_token"):
@@ -1195,9 +1262,30 @@ def _source_picker(database_url: str | None, identity: str | None, user_database
     return db_target, database_key, source
 
 
-def _record_workspace_run(report, question: str, sql: str, actor: str | None) -> None:
+def _is_demo_only() -> bool:
+    return bool(st.session_state.get("sqlguard_demo_access")) and not st.session_state.get("sqlguard_session_token")
+
+
+def _can_perform(permission: str) -> bool:
+    if _is_demo_only():
+        return permission in {"validate:run", "policy:read", "analytics:read", "audit:read"}
+    if st.session_state.get("sqlguard_auth_provider") == "oidc":
+        return True
     store = _gov_store()
     ws_id = st.session_state.get("active_workspace_id", "ws_default")
+    identity = st.session_state.get("sqlguard_identity")
+    try:
+        store.assert_workspace_permission(ws_id, identity, permission)
+        return True
+    except AuthorizationError:
+        return False
+
+
+def _record_workspace_run(report, question: str, sql: str, actor: str | None) -> None:
+    store = _gov_store()
+    ws_id = "ws_demo" if _is_demo_only() else st.session_state.get("active_workspace_id", "ws_default")
+    if not _is_demo_only() and st.session_state.get("sqlguard_auth_provider") != "oidc":
+        store.assert_workspace_permission(ws_id, actor, "validate:run")
     policy = store.get_policy(ws_id)
     try:
         parsed = parse_single_select(sql, report.dialect)
@@ -1236,7 +1324,9 @@ def _load_and_run_scenario(name: str, guard: SQLGuard, db_target, database_key: 
     st.session_state["_pending_nav"] = "01  SQL Workspace"
     st.session_state.pop("candidate", None)
     if db_target is not None:
-        report = guard.check(scenario["question"], scenario["sql"], db_target)
+        ws_id = "ws_demo" if _is_demo_only() else st.session_state.get("active_workspace_id", "ws_default")
+        active_policy = _gov_store().get_policy(ws_id)
+        report = guard.check(scenario["question"], scenario["sql"], db_target, policy=active_policy)
         _record_workspace_run(report, scenario["question"], scenario["sql"], st.session_state.get("sqlguard_identity") or "Demo analyst")
         st.session_state["last_report"] = report
         st.session_state["last_question"] = scenario["question"]
@@ -1310,12 +1400,17 @@ def _review_tab(guard: SQLGuard, db_target, database_key: str, api_key: str | No
             st.rerun()
 
     _render_schema_drawer(db_target)
+    ws_id = "ws_demo" if _is_demo_only() else st.session_state.get("active_workspace_id", "ws_default")
+    active_policy = _gov_store().get_policy(ws_id)
+    llm_enabled = bool(api_key) and bool(guard.settings.allow_external_llm) and bool(active_policy.allow_external_llm)
 
-    if api_key:
+    if llm_enabled:
         if st.button("✦ Draft SQL from question with AI", key="generate_sql"):
             try:
+                if not _is_demo_only() and st.session_state.get("sqlguard_auth_provider") != "oidc":
+                    _gov_store().assert_workspace_permission(ws_id, st.session_state.get("sqlguard_identity"), "validate:run")
                 with st.spinner("Reading schema and drafting candidate SQL…"):
-                    generated_sql, generated_report = guard.generate_sql(st.session_state.get("question_input", ""), db_target)
+                    generated_sql, generated_report = guard.generate_sql(st.session_state.get("question_input", ""), db_target, policy=active_policy)
                 _audit_action("ui.sql_generate", "success", st.session_state.get("sqlguard_identity"), database_key.split(":", 1)[0],
                               {"verdict": generated_report.verdict, "risk_score": generated_report.risk_score}, generated_sql)
                 st.session_state["_pending_sql"] = generated_sql
@@ -1328,7 +1423,7 @@ def _review_tab(guard: SQLGuard, db_target, database_key: str, api_key: str | No
             except Exception as exc:
                 _audit_action("ui.sql_generate", "failure", st.session_state.get("sqlguard_identity"), database_key.split(":", 1)[0],
                               {"error_type": type(exc).__name__})
-                st.error(str(exc))
+                st.error(redact_secrets(str(exc)))
 
     with st.form("review_form", border=False):
         q_col, sql_col = st.columns([0.92, 1.08], gap="large")
@@ -1341,12 +1436,14 @@ def _review_tab(guard: SQLGuard, db_target, database_key: str, api_key: str | No
                 placeholder="Ask a business question in plain English…",
             )
             use_uncertain_routing = False
-            if api_key:
+            if llm_enabled:
                 use_uncertain_routing = st.checkbox(
                     "Auto-route uncertain band (0.30–0.70) to AI review",
                     value=True,
                     help="Only calls the LLM when the classifier score falls in the uncertain band.",
                 )
+            elif api_key:
+                st.caption("External LLM review is disabled by server or workspace policy (`allow_external_llm=false`).")
             else:
                 st.caption("Optional: set `OPENAI_API_KEY` to enable AI SQL drafting, uncertain-band review, and fix generation.")
         with sql_col:
@@ -1362,7 +1459,7 @@ def _review_tab(guard: SQLGuard, db_target, database_key: str, api_key: str | No
     if check_clicked:
         try:
             with st.spinner("Parsing AST, checking semantic signals, and executing read-only…"):
-                report = guard.check(question, sql, db_target, review_uncertain=use_uncertain_routing)
+                report = guard.check(question, sql, db_target, review_uncertain=use_uncertain_routing, policy=active_policy)
                 _record_workspace_run(report, question, sql, st.session_state.get("sqlguard_identity") or "Demo analyst")
             _audit_review("success", st.session_state.get("sqlguard_identity"), database_key.split(":", 1)[0], sql,
                           {"verdict": report.verdict, "risk_score": report.risk_score,
@@ -1384,7 +1481,7 @@ def _review_tab(guard: SQLGuard, db_target, database_key: str, api_key: str | No
         except Exception as exc:
             _audit_review("failure", st.session_state.get("sqlguard_identity"), database_key.split(":", 1)[0], sql,
                           {"error_type": type(exc).__name__})
-            st.error(str(exc))
+            st.error(redact_secrets(str(exc)))
 
     report = st.session_state.get("last_report")
     if (st.session_state.get("last_question") != question or st.session_state.get("last_sql") != sql
@@ -1478,11 +1575,13 @@ def _review_tab(guard: SQLGuard, db_target, database_key: str, api_key: str | No
                 with st.expander("NULL counts per column"):
                     st.json(report.preview.null_counts)
 
-        if api_key:
+        if llm_enabled:
             if st.button("✦ Suggest & Preview Fixed SQL with AI", key="propose_fix", type="primary", use_container_width=True):
                 try:
+                    if not _is_demo_only() and st.session_state.get("sqlguard_auth_provider") != "oidc":
+                        _gov_store().assert_workspace_permission(ws_id, st.session_state.get("sqlguard_identity"), "validate:run")
                     with st.spinner("Generating candidate fix and executing read-only preview…"):
-                        _, candidate = guard.propose_fix(report, db_target)
+                        _, candidate = guard.propose_fix(report, db_target, policy=active_policy)
                     _audit_action("ui.sql_suggest", "success", st.session_state.get("sqlguard_identity"), database_key.split(":", 1)[0],
                                   {"verdict": candidate.verdict, "risk_score": candidate.risk_score,
                                    "finding_codes": [finding.code for finding in candidate.findings]}, candidate.sql)
@@ -1491,7 +1590,9 @@ def _review_tab(guard: SQLGuard, db_target, database_key: str, api_key: str | No
                 except Exception as exc:
                     _audit_action("ui.sql_suggest", "failure", st.session_state.get("sqlguard_identity"), database_key.split(":", 1)[0],
                                   {"error_type": type(exc).__name__})
-                    st.error(str(exc))
+                    st.error(redact_secrets(str(exc)))
+        elif api_key:
+            st.info("External AI suggestions are disabled by workspace or server policy (`allow_external_llm=false`).")
         else:
             st.info("Configure `OPENAI_API_KEY` to enable one-click AI candidate fixes with side-by-side result previews.")
 
@@ -1662,30 +1763,34 @@ def _security_center_tab() -> None:
             )
     with col_b:
         st.markdown('<span class="sg-label">AUDIT TRAIL & EXPORT</span>', unsafe_allow_html=True)
-        events = store.list_audit_events(ws_id, limit=40)
-        if not events:
-            st.info("No audit events recorded yet.")
+        if not _can_perform("audit:read"):
+            st.warning("Your current role does not have `audit:read` permission for this workspace.")
         else:
-            st.dataframe(
-                [
-                    {
-                        "Time": e["occurred_at"][:19],
-                        "Event": e["event_type"],
-                        "Outcome": e["outcome"],
-                        "Actor": e["actor"] or "—",
-                    }
-                    for e in events[:20]
-                ],
-                width="stretch",
-                hide_index=True,
-            )
-        st.download_button(
-            "Export Workspace Audit Log (CSV)",
-            data=store.export_audit_csv(ws_id),
-            file_name=f"sqlguard_audit_{ws_id}.csv",
-            mime="text/csv",
-            use_container_width=True,
-        )
+            events = store.list_audit_events(ws_id, limit=40)
+            if not events:
+                st.info("No audit events recorded yet.")
+            else:
+                st.dataframe(
+                    [
+                        {
+                            "Time": e["occurred_at"][:19],
+                            "Event": e["event_type"],
+                            "Outcome": e["outcome"],
+                            "Actor": e["actor"] or "—",
+                        }
+                        for e in events[:20]
+                    ],
+                    width="stretch",
+                    hide_index=True,
+                )
+            if _can_perform("audit:export"):
+                st.download_button(
+                    "Export Workspace Audit Log (CSV)",
+                    data=store.export_audit_csv(ws_id),
+                    file_name=f"sqlguard_audit_{ws_id}.csv",
+                    mime="text/csv",
+                    use_container_width=True,
+                )
 
 
 def _analytics_tab() -> None:
@@ -1740,93 +1845,165 @@ def _admin_tab() -> None:
         '</div><span class="sg-label">05 / ADMIN</span></div>',
         unsafe_allow_html=True,
     )
+    if _is_demo_only():
+        st.info("Demo Sandbox is read-only for workspace administration. Sign in with an administrator account to modify policies, users, API keys, or retention.")
+        return
+
     store = _gov_store()
     ws_id = st.session_state.get("active_workspace_id", "ws_default")
+    actor = st.session_state.get("sqlguard_identity")
+    is_oidc = st.session_state.get("sqlguard_auth_provider") == "oidc"
+
+    def _require_admin_perm(perm: str) -> bool:
+        if is_oidc:
+            return True
+        try:
+            store.assert_workspace_permission(ws_id, actor, perm)
+            return True
+        except AuthorizationError as exc:
+            st.warning(str(exc))
+            return False
+
     t_pol, t_ws, t_usr, t_conn, t_keys, t_ret = st.tabs([
         "Query Policies", "Workspaces", "Users & RBAC", "Connections & Schemas", "API Keys", "Retention"
     ])
 
     with t_pol:
-        cur_pol = store.get_policy(ws_id)
-        with st.form("policy_form"):
-            c1, c2 = st.columns(2)
-            block_star = c1.checkbox("Block SELECT * queries", value=cur_pol.block_select_star)
-            block_cart = c1.checkbox("Block Cartesian / unconditioned JOINs", value=cur_pol.block_cartesian_joins)
-            allow_llm = c1.checkbox("Allow external LLM verification", value=cur_pol.allow_external_llm)
-            max_joins = c2.number_input("Max JOINs", min_value=0, max_value=50, value=int(cur_pol.max_joins))
-            max_depth = c2.number_input("Max AST depth", min_value=5, max_value=100, value=int(cur_pol.max_ast_depth))
-            rest_tbl = st.text_input("Restricted tables (comma-separated)", value=", ".join(cur_pol.restricted_tables))
-            rest_col = st.text_input("Restricted columns (comma-separated)", value=", ".join(cur_pol.restricted_columns))
-            if st.form_submit_button("Save Workspace Policy", type="primary"):
-                updated = QueryPolicy(
-                    workspace_id=ws_id,
-                    block_select_star=block_star,
-                    block_cartesian_joins=block_cart,
-                    allow_external_llm=allow_llm,
-                    max_joins=int(max_joins),
-                    max_ast_depth=int(max_depth),
-                    restricted_tables=[x.strip() for x in rest_tbl.split(",") if x.strip()],
-                    restricted_columns=[x.strip() for x in rest_col.split(",") if x.strip()],
-                    retention_days=cur_pol.retention_days,
-                )
-                store.save_policy(ws_id, updated)
-                store.record_audit_event(workspace_id=ws_id, actor=st.session_state.get("sqlguard_identity"), event_type="policy.update", outcome="success", resource=ws_id)
-                st.success("Policy saved and enforced on backend.")
+        if _require_admin_perm("policy:write"):
+            cur_pol = store.get_policy(ws_id)
+            with st.form("policy_form"):
+                c1, c2 = st.columns(2)
+                block_star = c1.checkbox("Block SELECT * queries", value=cur_pol.block_select_star)
+                block_cart = c1.checkbox("Block Cartesian / unconditioned JOINs", value=cur_pol.block_cartesian_joins)
+                allow_llm = c1.checkbox("Allow external LLM verification", value=cur_pol.allow_external_llm)
+                max_joins = c2.number_input("Max JOINs", min_value=0, max_value=50, value=int(cur_pol.max_joins))
+                max_depth = c2.number_input("Max AST depth", min_value=5, max_value=100, value=int(cur_pol.max_ast_depth))
+                rest_tbl = st.text_input("Restricted tables (comma-separated)", value=", ".join(cur_pol.restricted_tables))
+                rest_col = st.text_input("Restricted columns (comma-separated)", value=", ".join(cur_pol.restricted_columns))
+                if st.form_submit_button("Save Workspace Policy", type="primary"):
+                    if not is_oidc:
+                        store.assert_workspace_permission(ws_id, actor, "policy:write")
+                    updated = QueryPolicy(
+                        workspace_id=ws_id,
+                        block_select_star=block_star,
+                        block_cartesian_joins=block_cart,
+                        allow_external_llm=allow_llm,
+                        max_joins=int(max_joins),
+                        max_ast_depth=int(max_depth),
+                        restricted_tables=[x.strip() for x in rest_tbl.split(",") if x.strip()],
+                        restricted_columns=[x.strip() for x in rest_col.split(",") if x.strip()],
+                        retention_days=cur_pol.retention_days,
+                    )
+                    store.save_policy(ws_id, updated)
+                    store.record_audit_event(workspace_id=ws_id, actor=actor, event_type="policy.update", outcome="success", resource=ws_id)
+                    st.success("Policy saved and enforced on backend.")
 
     with t_ws:
-        st.dataframe(store.list_workspaces(), width="stretch", hide_index=True)
-        with st.form("new_ws_form"):
-            new_ws_name = st.text_input("New workspace name", placeholder="e.g. Finance Analytics")
-            if st.form_submit_button("Create Workspace") and new_ws_name.strip():
-                created = store.create_workspace("org_default", new_ws_name.strip())
-                st.success(f"Created workspace {created['name']} ({created['workspace_id']})")
-                st.rerun()
+        if _require_admin_perm("workspace:manage"):
+            st.dataframe(store.list_workspaces(include_demo=False), width="stretch", hide_index=True)
+            with st.form("new_ws_form"):
+                new_ws_name = st.text_input("New workspace name", placeholder="e.g. Finance Analytics")
+                if st.form_submit_button("Create Workspace") and new_ws_name.strip():
+                    if not is_oidc:
+                        store.assert_workspace_permission(ws_id, actor, "workspace:manage")
+                    created = store.create_workspace("org_default", new_ws_name.strip())
+                    store.record_audit_event(workspace_id=created["workspace_id"], actor=actor, event_type="workspace.create", outcome="success", resource=created["workspace_id"])
+                    st.success(f"Created workspace {created['name']} ({created['workspace_id']})")
+                    st.rerun()
 
     with t_usr:
-        users = store.list_users(ws_id)
-        if users:
-            st.dataframe(users, width="stretch", hide_index=True)
-        else:
-            st.info("No workspace-specific RBAC overrides yet.")
-        with st.form("user_rbac_form"):
-            u_email = st.text_input("User email", placeholder="analyst@company.com")
-            u_role = st.selectbox("Role", ["analyst", "admin", "auditor", "viewer"])
-            if st.form_submit_button("Assign Role") and u_email.strip():
-                store.upsert_user(ws_id, u_email.strip(), u_role)
-                store.record_audit_event(workspace_id=ws_id, actor=st.session_state.get("sqlguard_identity"), event_type="user.role_assign", outcome="success", resource=u_email.strip())
-                st.success(f"Assigned {u_role} to {u_email.strip()}")
-                st.rerun()
+        if _require_admin_perm("user:manage"):
+            accounts = store.list_accounts()
+            if accounts:
+                st.markdown('<span class="sg-label">REGISTERED ACCOUNTS</span>', unsafe_allow_html=True)
+                st.dataframe(accounts, width="stretch", hide_index=True)
+            users = store.list_users(ws_id)
+            if users:
+                st.markdown('<span class="sg-label">WORKSPACE ROLE ASSIGNMENTS</span>', unsafe_allow_html=True)
+                st.dataframe(users, width="stretch", hide_index=True)
+            with st.form("user_rbac_form"):
+                u_email = st.text_input("User email", placeholder="analyst@company.com")
+                u_role = st.selectbox("Role", ["analyst", "admin", "auditor", "viewer"])
+                if st.form_submit_button("Assign Role") and u_email.strip():
+                    if not is_oidc:
+                        store.assert_workspace_permission(ws_id, actor, "user:manage")
+                    store.upsert_user(ws_id, u_email.strip(), u_role)
+                    store.record_audit_event(workspace_id=ws_id, actor=actor, event_type="user.role_assign", outcome="success", resource=u_email.strip(), details={"role": u_role})
+                    st.success(f"Assigned {u_role} to {u_email.strip()}")
+                    st.rerun()
+
+            if accounts:
+                acct_emails = [a["email"] for a in accounts]
+                st.divider()
+                st.markdown('<span class="sg-label">ACCOUNT LIFECYCLE & PASSWORD RECOVERY</span>', unsafe_allow_html=True)
+                sel_email = st.selectbox("Select account", acct_emails, key="admin_sel_account")
+                c_act1, c_act2, c_act3 = st.columns(3)
+                if c_act1.button("Activate Account", use_container_width=True):
+                    if not is_oidc:
+                        store.assert_workspace_permission(ws_id, actor, "user:manage")
+                    store.set_account_status(ws_id, sel_email, active=True, actor=str(actor or "admin"))
+                    st.success(f"Activated {sel_email}.")
+                    st.rerun()
+                if c_act2.button("Deactivate & Revoke Sessions", use_container_width=True):
+                    try:
+                        if not is_oidc:
+                            store.assert_workspace_permission(ws_id, actor, "user:manage")
+                        store.set_account_status(ws_id, sel_email, active=False, actor=str(actor or "admin"))
+                        st.warning(f"Deactivated {sel_email} and revoked active sessions.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+                if c_act3.button("Issue Single-Use Reset Token", use_container_width=True):
+                    try:
+                        if not is_oidc:
+                            store.assert_workspace_permission(ws_id, actor, "user:manage")
+                        rst = store.create_password_reset_token(sel_email, actor=str(actor or "admin"))
+                        st.warning(f"Share securely with {sel_email} (expires {rst['expires_at']}): `{rst['reset_token']}`")
+                    except Exception as exc:
+                        st.error(str(exc))
 
     with t_conn:
-        conns = store.list_connections(ws_id)
-        if conns:
-            st.dataframe(conns, width="stretch", hide_index=True)
-        with st.form("reg_conn_form"):
-            cn_name = st.text_input("Connection name", placeholder="Warehouse Read-Only")
-            cn_type = st.selectbox("Database adapter", ["postgresql", "sqlite", "snowflake", "bigquery", "redshift", "databricks", "sqlserver", "oracle"])
-            cn_host = st.text_input("Host / Account / Project (non-secret identifier)", placeholder="db.internal")
-            if st.form_submit_button("Register Connection") and cn_name.strip():
-                store.register_connection(ws_id, cn_name.strip(), cn_type, {"target": cn_host.strip()}, actor=st.session_state.get("sqlguard_identity"))
-                st.success(f"Registered {cn_type} connection '{cn_name.strip()}'.")
-                st.rerun()
+        if _require_admin_perm("connection:write"):
+            conns = store.list_connections(ws_id)
+            if conns:
+                st.dataframe(conns, width="stretch", hide_index=True)
+            with st.form("reg_conn_form"):
+                cn_name = st.text_input("Connection name", placeholder="Warehouse Read-Only")
+                cn_type = st.selectbox("Database adapter", ["postgresql", "sqlite", "snowflake", "bigquery", "redshift", "databricks", "sqlserver", "oracle"])
+                cn_host = st.text_input("Host / Account / Project (non-secret identifier)", placeholder="db.internal")
+                if st.form_submit_button("Register Connection") and cn_name.strip():
+                    if not is_oidc:
+                        store.assert_workspace_permission(ws_id, actor, "connection:write")
+                    store.register_connection(ws_id, cn_name.strip(), cn_type, {"target": cn_host.strip()}, actor=actor)
+                    st.success(f"Registered {cn_type} connection '{cn_name.strip()}'.")
+                    st.rerun()
 
     with t_keys:
-        keys = store.list_api_keys(ws_id)
-        if keys:
-            st.dataframe(keys, width="stretch", hide_index=True)
-        with st.form("new_key_form"):
-            k_name = st.text_input("Key label", placeholder="BI Agent Production")
-            k_role = st.selectbox("Key role", ["analyst", "auditor", "viewer", "admin"])
-            if st.form_submit_button("Generate API Key") and k_name.strip():
-                created_key = store.create_api_key(ws_id, k_name.strip(), k_role)
-                st.warning(f"Copy this API key now — it will not be shown again: `{created_key['token']}`")
+        if _require_admin_perm("apikey:manage"):
+            keys = store.list_api_keys(ws_id)
+            if keys:
+                st.dataframe(keys, width="stretch", hide_index=True)
+            with st.form("new_key_form"):
+                k_name = st.text_input("Key label", placeholder="BI Agent Production")
+                k_role = st.selectbox("Key role", ["analyst", "auditor", "viewer", "admin"])
+                k_exp = st.number_input("Expires in (days)", min_value=1, max_value=365, value=90)
+                if st.form_submit_button("Generate API Key") and k_name.strip():
+                    if not is_oidc:
+                        store.assert_workspace_permission(ws_id, actor, "apikey:manage")
+                    created_key = store.create_api_key(ws_id, k_name.strip(), k_role, expires_days=int(k_exp))
+                    store.record_audit_event(workspace_id=ws_id, actor=actor, event_type="apikey.create", outcome="success", resource=created_key["key_id"])
+                    st.warning(f"Copy this API key now — it will not be shown again: `{created_key['token']}`")
 
     with t_ret:
-        days = st.number_input("Retention window (days)", min_value=1, max_value=3650, value=90)
-        confirm_purge = st.checkbox("Confirm permanent deletion of records older than the retention window")
-        if st.button("Apply Retention Purge", disabled=not confirm_purge):
-            purged = store.apply_retention(ws_id, int(days))
-            st.success(f"Purged {purged} expired records from workspace {ws_id}.")
+        if _require_admin_perm("workspace:manage"):
+            days = st.number_input("Retention window (days)", min_value=1, max_value=3650, value=90)
+            confirm_purge = st.checkbox("Confirm permanent deletion of records older than the retention window")
+            if st.button("Apply Retention Purge", disabled=not confirm_purge):
+                if not is_oidc:
+                    store.assert_workspace_permission(ws_id, actor, "workspace:manage")
+                purged = store.apply_retention(ws_id, int(days))
+                store.record_audit_event(workspace_id=ws_id, actor=actor, event_type="workspace.retention_purge", outcome="success", resource=ws_id, details={"purged": purged})
+                st.success(f"Purged {purged} expired records from workspace {ws_id}.")
 
 
 def _benchmark_tab() -> None:
@@ -1846,6 +2023,19 @@ def _footer(demo_mode: bool) -> None:
 def run() -> None:
     st.set_page_config(page_title="SQLGuard · Semantic SQL Firewall", page_icon="🛡️", layout="wide", initial_sidebar_state="expanded")
     st.markdown(STYLE, unsafe_allow_html=True)
+    try:
+        try:
+            _has_oidc = bool(st.secrets.get("auth"))
+        except Exception:
+            _has_oidc = False
+        validate_production_config(
+            service="ui",
+            has_admin_account=_gov_store().has_active_admin(),
+            has_oidc_auth=_has_oidc,
+        )
+    except ConfigurationError as exc:
+        st.error(str(exc))
+        st.stop()
     if "_pending_nav" in st.session_state:
         st.session_state["workspace_section"] = st.session_state.pop("_pending_nav")
     if "_pending_question" in st.session_state:

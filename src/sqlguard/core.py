@@ -351,8 +351,10 @@ def _schema_for_target(target: Any, timeout_seconds: float = 2.0) -> str:
     from sqlalchemy import inspect
 
     with target.connect() as conn:
+        timeout_ms = max(100, min(int(timeout_seconds * 1000), 30_000))
         conn.exec_driver_sql("SET TRANSACTION READ ONLY")
-        conn.exec_driver_sql(f"SET LOCAL statement_timeout = {int(timeout_seconds * 1000)}")
+        conn.exec_driver_sql(f"SET LOCAL statement_timeout = {timeout_ms}")
+        conn.exec_driver_sql(f"SET LOCAL idle_in_transaction_session_timeout = {timeout_ms}")
         inspector = inspect(conn)
         statements = []
         for name in sorted(inspector.get_table_names() + inspector.get_view_names())[:200]:
@@ -377,8 +379,10 @@ def _execute(db_path: Any, sql: str, timeout_seconds: float, max_rows: int, dial
     try:
         if _is_engine(db_path):
             with db_path.connect() as conn:
+                timeout_ms = max(100, min(int(timeout_seconds * 1000), 30_000))
                 conn.exec_driver_sql("SET TRANSACTION READ ONLY")
-                conn.exec_driver_sql(f"SET LOCAL statement_timeout = {int(timeout_seconds * 1000)}")
+                conn.exec_driver_sql(f"SET LOCAL statement_timeout = {timeout_ms}")
+                conn.exec_driver_sql(f"SET LOCAL idle_in_transaction_session_timeout = {timeout_ms}")
                 result = conn.exec_driver_sql(sql)
                 preview.columns = list(result.keys())
                 data = result.fetchmany(max_rows + 1)
@@ -623,9 +627,20 @@ class SQLGuard:
         self.llm_model = model or os.getenv("SQLGUARD_LLM_MODEL", "gpt-4o-mini")
         self.base_url = (base_url or os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")).rstrip("/")
 
-    def _call_llm_json(self, instruction: str, context: dict[str, Any], *, schema_type: str | None = None) -> dict[str, Any]:
-        if not self.settings.allow_external_llm:
-            raise LLMProviderError("External LLM verification is disabled by security policy (SQLGUARD_ALLOW_EXTERNAL_LLM=false).", code="llm_egress_disabled")
+    def _call_llm_json(
+        self,
+        instruction: str,
+        context: dict[str, Any],
+        *,
+        schema_type: str | None = None,
+        policy: Any = None,
+    ) -> dict[str, Any]:
+        policy_allows = getattr(policy, "allow_external_llm", True) if policy is not None else True
+        if not self.settings.allow_external_llm or not policy_allows:
+            raise LLMProviderError(
+                "External LLM verification is disabled by security policy (allow_external_llm=false).",
+                code="llm_egress_disabled",
+            )
         if not self.api_key:
             raise RuntimeError("No LLM key is configured. Set OPENAI_API_KEY (or provider key) to enable this feature.")
         from .llm import call_provider_json
@@ -651,7 +666,7 @@ class SQLGuard:
                 pass
         return float(self.model.predict_proba(row)[0][1])
 
-    def generate_sql(self, question: str, db_path: Any) -> tuple[str, AnalysisReport]:
+    def generate_sql(self, question: str, db_path: Any, *, policy: Any = None) -> tuple[str, AnalysisReport]:
         """Generate a SELECT query from a question and schema, then parse and execute it."""
         if not question.strip():
             raise ValueError("Question is required")
@@ -659,23 +674,24 @@ class SQLGuard:
             schema_text = _schema_for_target(db_path)
             dialect = database_dialect(db_path)
         except Exception as exc:
-            raise ValueError(f"Could not read database schema: {exc}") from exc
+            raise ValueError(f"Could not read database schema: {type(exc).__name__}") from exc
         result = self._call_llm_json(
             f"Write one {dialect} SELECT query that answers the question using the provided schema. Use only tables and columns in the schema. Return JSON with sql and explanation. Do not invent schema details or write statements.",
             {"question": question, "schema": schema_text[:30_000], "dialect": dialect},
             schema_type="generate",
+            policy=policy,
         )
         sql = str(result.get("sql", "")).strip()
         if not sql:
             raise RuntimeError("The model returned no SQL")
-        report = self.check(question, sql, db_path)
+        report = self.check(question, sql, db_path, policy=policy)
         report.llm_calls += 1
         report.explanation = (str(result.get("explanation", "Generated SQL candidate.")) + " This query is a candidate; review the findings and result before use.").strip()
         report.suggested_sql = sql
         report.suggested_preview = report.preview
         return sql, report
 
-    def review_query(self, report: AnalysisReport) -> AnalysisReport:
+    def review_query(self, report: AnalysisReport, *, policy: Any = None) -> AnalysisReport:
         """Ask the LLM to adjudicate an uncertain query and identify any suspect clause."""
         candidate = self._call_llm_json(
             "Review whether the SQL accurately answers the natural-language question against the schema. Return JSON with keys is_correct (boolean), suspect_clause (string or null, one of WHERE, JOIN, GROUP BY, AGGREGATE, LIMIT, ORDER BY, HAVING, SELECT, QUERY), and explanation (1-2 plain sentences).",
@@ -692,6 +708,7 @@ class SQLGuard:
                 },
             },
             schema_type="review",
+            policy=policy,
         )
         report.llm_reviewed = True
         report.llm_calls += 1
@@ -726,6 +743,7 @@ class SQLGuard:
         review_uncertain: bool = False,
         uncertainty_band: tuple[float, float] | None = None,
         auto_fix: bool = False,
+        policy: Any = None,
         **options: Any,
     ) -> AnalysisReport:
         report = analyze(question, sql, db_path, limits=self.settings.limits, **options)
@@ -747,10 +765,10 @@ class SQLGuard:
         if (review_uncertain or self.validation_mode == "llm") and self.api_key and (
             self.validation_mode == "llm" or (low <= report.risk_score <= high)
         ):
-            report = self.review_query(report)
+            report = self.review_query(report, policy=policy)
 
         if auto_fix and self.api_key and report.verdict in {"likely wrong", "review recommended"}:
-            _, revised = self.propose_fix(report, db_path)
+            _, revised = self.propose_fix(report, db_path, policy=policy)
             report.suggested_sql = revised.sql
             report.suggested_preview = revised.preview
             report.llm_calls += 1
@@ -793,6 +811,11 @@ class SQLGuard:
                 report.model_version = self.model_version
                 report.verdict = "likely wrong" if prob >= 0.5 else "likely correct"
                 report.status = "flagged" if prob >= 0.5 else "pass"
+            low, high = self.uncertainty_band
+            if (review_uncertain or self.validation_mode == "llm") and self.api_key and (
+                self.validation_mode == "llm" or (low <= report.risk_score <= high)
+            ):
+                report = self.review_query(report, policy=policy)
         else:
             report = self.check(
                 question,
@@ -800,6 +823,7 @@ class SQLGuard:
                 target,
                 review_uncertain=review_uncertain,
                 auto_fix=auto_fix,
+                policy=policy,
                 schema_text=schema,
                 dialect=inferred_dialect,
             )
@@ -817,7 +841,7 @@ class SQLGuard:
                     report.status = "flagged"
         return report
 
-    def propose_fix(self, report: AnalysisReport, db_path: Any) -> tuple[str, AnalysisReport]:
+    def propose_fix(self, report: AnalysisReport, db_path: Any, *, policy: Any = None) -> tuple[str, AnalysisReport]:
         """Ask a configured LLM endpoint for a candidate, then analyze it."""
         dialect = database_dialect(db_path)
         candidate = self._call_llm_json(
@@ -830,6 +854,7 @@ class SQLGuard:
                 "findings": [asdict(f) for f in report.findings],
             },
             schema_type="fix",
+            policy=policy,
         )
         sql = str(candidate.get("sql", "")).strip()
         if not sql:

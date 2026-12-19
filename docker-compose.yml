@@ -1,6 +1,7 @@
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: sqlguard_admin
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in environment or .env}
@@ -19,12 +20,19 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "8000:10000"
+      - "127.0.0.1:8000:10000"
     environment:
       PORT: "10000"
-      SQLGUARD_API_REQUIRE_AUTH: "true"
+      SQLGUARD_ENV: ${SQLGUARD_ENV:-development}
+      SQLGUARD_API_REQUIRE_AUTH: ${SQLGUARD_API_REQUIRE_AUTH:-true}
       SQLGUARD_API_TOKEN: ${SQLGUARD_API_TOKEN:?Set SQLGUARD_API_TOKEN}
+      SQLGUARD_ADMIN_BOOTSTRAP_TOKEN: ${SQLGUARD_ADMIN_BOOTSTRAP_TOKEN:-}
       SQLGUARD_DATA_DIR: /var/lib/sqlguard
       SQLGUARD_LOG_JSON: "true"
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -38,16 +46,24 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.streamlit
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "8501:10000"
+      - "127.0.0.1:8501:10000"
     environment:
       PORT: "10000"
+      SQLGUARD_ENV: ${SQLGUARD_ENV:-development}
+      SQLGUARD_ADMIN_BOOTSTRAP_TOKEN: ${SQLGUARD_ADMIN_BOOTSTRAP_TOKEN:-}
       SQLGUARD_DATA_DIR: /var/lib/sqlguard
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     volumes:
       - sqlguard_runtime:/var/lib/sqlguard
     depends_on:
-      - sqlguard-api
+      sqlguard-api:
+        condition: service_healthy
 
 volumes:
   pg_data:

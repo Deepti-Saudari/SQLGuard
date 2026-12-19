@@ -5,23 +5,46 @@ import os
 import secrets
 import stat
 import time
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from functools import lru_cache
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .access import api_identity_for_token, database_url_for_identity, group_database_url_map, user_database_url_map
 from .api_v1 import get_store, v1_router
 from .audit import AuditUnavailable, record_event, reset_request_context, set_actor, set_request_context
+from .config import SQLGuardSettings, validate_production_config
 from .core import SQLGuard
 from .exceptions import RateLimitError
-from .logging_utils import get_logger, reset_correlation_id, set_correlation_id
+from .logging_utils import get_logger, redact_secrets, reset_correlation_id, set_correlation_id
 from .scim import SCIMError, find_provisioned_user, router as scim_router
 from .security import SlidingWindowRateLimiter, extract_bearer_token
 
-app = FastAPI(title="SQLGuard", description="Enterprise Semantic SQL Firewall & Governance API", version="0.2.0")
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    validate_production_config(service="api")
+    yield
+
+
+app = FastAPI(
+    title="SQLGuard",
+    description="Enterprise Semantic SQL Firewall & Governance API",
+    version="0.2.0",
+    lifespan=_lifespan,
+)
+_cors_origins = [o for o in SQLGuardSettings.from_env().cors_origins if o != "*"]
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Workspace-ID"],
+    )
 app.include_router(scim_router)
 app.include_router(v1_router)
 
@@ -43,11 +66,23 @@ async def scim_media_type(request, call_next):
     _metrics_counters["requests_total"] += 1
     try:
         if path not in {"/health", "/ready", "/metrics"}:
+            max_bytes = 55 * 1024 * 1024 if path in {"/check", "/generate", "/suggest"} else SQLGuardSettings.from_env().limits.max_request_bytes
+            content_len = request.headers.get("content-length")
+            if content_len and content_len.isdigit() and int(content_len) > max_bytes:
+                return JSONResponse(status_code=413, content={"detail": "Request payload exceeds size limit."}, headers={"X-Request-ID": request_id})
             try:
-                _rate_limiter.check_rate_limit(client_ip)
+                max_req = int(os.getenv("SQLGUARD_RATE_LIMIT_REQUESTS", "120"))
+                win_sec = int(os.getenv("SQLGUARD_RATE_LIMIT_WINDOW_SECONDS", "60"))
+                get_store().check_shared_rate_limit(f"http:{client_ip}", max_requests=max_req, window_seconds=win_sec, kind="http")
             except RateLimitError as exc:
                 _metrics_counters["rate_limited_total"] += 1
                 return JSONResponse(status_code=429, content={"detail": str(exc)}, headers={"X-Request-ID": request_id})
+            except Exception:
+                try:
+                    _rate_limiter.check_rate_limit(client_ip)
+                except RateLimitError as exc:
+                    _metrics_counters["rate_limited_total"] += 1
+                    return JSONResponse(status_code=429, content={"detail": str(exc)}, headers={"X-Request-ID": request_id})
 
         response = await call_next(request)
         if response.status_code >= 500:
@@ -71,6 +106,11 @@ async def scim_media_type(request, call_next):
             except AuditUnavailable:
                 response = JSONResponse(status_code=503, content={"detail": "Required audit storage is unavailable; the request was not completed."})
         response.headers["X-Request-ID"] = request_id
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+        response.headers["Cache-Control"] = "no-store"
         if path.startswith("/scim/v2/") and response.status_code != 204:
             response.headers["content-type"] = "application/scim+json"
         _logger.info("http_request", extra={"extra_fields": {"method": request.method, "path": path, "status": response.status_code}})
@@ -83,6 +123,13 @@ async def scim_media_type(request, call_next):
 @app.exception_handler(SCIMError)
 async def scim_error_response(request, exc: SCIMError):
     return JSONResponse(status_code=exc.status, content=exc.body, media_type="application/scim+json")
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request, exc: Exception):
+    _metrics_counters["errors_total"] += 1
+    _logger.error("unhandled_api_error", extra={"extra_fields": {"error_type": type(exc).__name__, "detail": redact_secrets(str(exc))}})
+    return JSONResponse(status_code=500, content={"detail": "Internal server error."})
 
 
 MAX_DATABASE_BYTES = 50 * 1024 * 1024
@@ -137,6 +184,13 @@ def _check_inputs(question: str, sql: str) -> None:
 
 
 def _authorize(authorization: str | None, request: Request | None = None) -> str | None:
+    store = get_store()
+    ip_key = f"api_legacy:{request.client.host if (request and request.client) else 'unknown'}"
+    try:
+        store.check_shared_auth_not_locked_out(ip_key)
+    except RateLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+
     try:
         identity = api_identity_for_token(authorization)
         has_user_database_urls = bool(user_database_url_map())
@@ -144,12 +198,14 @@ def _authorize(authorization: str | None, request: Request | None = None) -> str
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail="API identity or per-user database configuration is invalid") from exc
     if identity == "":
+        store.record_shared_auth_failure(ip_key)
         raise HTTPException(status_code=401, detail="Missing or invalid per-user API token")
     if identity and not (has_user_database_urls or has_group_database_urls):
         raise HTTPException(status_code=503, detail="Per-user API tokens require a user or group database URL map")
     require_user_url = os.getenv("SQLGUARD_REQUIRE_USER_DATABASE_URLS", "false").strip().lower() in {"1", "true", "yes", "on"}
     require_scim = os.getenv("SQLGUARD_REQUIRE_SCIM_PROVISIONING", "false").strip().lower() in {"1", "true", "yes", "on"}
     if (has_user_database_urls or has_group_database_urls or require_user_url or require_scim) and not identity:
+        store.record_shared_auth_failure(ip_key)
         raise HTTPException(status_code=401, detail="Per-user API tokens are required when per-user database access is enabled")
     if require_scim or has_group_database_urls:
         if not identity:
@@ -166,10 +222,13 @@ def _authorize(authorization: str | None, request: Request | None = None) -> str
     expected = os.getenv("SQLGUARD_API_TOKEN")
     supplied = extract_bearer_token(authorization)
     if expected and identity is None and (not supplied or not secrets.compare_digest(supplied, expected)):
+        store.record_shared_auth_failure(ip_key)
         raise HTTPException(status_code=401, detail="Missing or invalid bearer token")
     require_api_auth = os.getenv("SQLGUARD_API_REQUIRE_AUTH", "false").strip().lower() in {"1", "true", "yes", "on"}
     if require_api_auth and not expected and identity is None:
+        store.record_shared_auth_failure(ip_key)
         raise HTTPException(status_code=401, detail="Authentication is required (SQLGUARD_API_REQUIRE_AUTH=true)")
+    store.clear_shared_auth_failures(ip_key)
     return identity
 
 
@@ -225,7 +284,7 @@ def ready():
     return {
         "status": "ready",
         "model_loaded": guard.model is not None,
-        "governance_workspaces": len(store.list_workspaces()),
+        "schema_version": store.get_schema_version(),
     }
 
 
@@ -310,7 +369,7 @@ def generate_connection(request: Request, question: str = Form(...), authorizati
     except HTTPException:
         raise
     except (ValueError, RuntimeError) as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail=redact_secrets(str(exc))) from exc
 
 
 @app.post("/suggest-connection")
@@ -328,7 +387,7 @@ def suggest_connection(request: Request, question: str = Form(...), sql: str = F
     except HTTPException:
         raise
     except (ValueError, RuntimeError) as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail=redact_secrets(str(exc))) from exc
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Organization database review failed; review server logs and database connectivity") from exc
 
@@ -367,5 +426,5 @@ def suggest(request: Request, question: str = Form(...), sql: str = Form(...), d
         try:
             _, revised = guard.propose_fix(report, path)
         except RuntimeError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
+            raise HTTPException(status_code=503, detail=redact_secrets(str(exc))) from exc
         return {"original": report.to_dict(), "candidate": revised.to_dict()}

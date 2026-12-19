@@ -132,39 +132,41 @@ def test_saml2_assertion_parsing_and_expiry():
         parse_saml_assertion_claims(b64, expected_audience="https://wrong-aud.example")
 
 
-def test_account_registration_credential_storage_lockout_and_sessions(tmp_path):
+def test_account_registration_credential_storage_lockout_and_sessions(tmp_path, monkeypatch):
+    monkeypatch.setenv("SQLGUARD_ADMIN_BOOTSTRAP_TOKEN", "boot_" + "one_time_token_987654321")
     store = GovernanceStore(tmp_path / "gov.sqlite3")
-    pw_one = "valid_" + "secret_99"
-    pw_two = "updated_" + "secret_88"
+    pw_one = "Valid_" + "Secret_99!"
+    pw_two = "Updated_" + "Secret_88!"
 
-    # First user becomes admin; password is stored hashed with PBKDF2-SHA256, never plaintext
-    reg = store.register_account("founder@acme.com", pw_one, display_name="Founder")
-    assert reg["role"] == "admin"
-    assert store.validate_session(reg["session_token"])["email"] == "founder@acme.com"
+    # Explicit one-time bootstrap initializes admin; password is stored hashed with PBKDF2-SHA256
+    boot = store.bootstrap_admin("founder@acme.com", pw_one, bootstrap_token=("boot_" + "one_time_token_987654321"), display_name="Founder")
+    assert boot["role"] == "admin"
+    assert store.validate_session(boot["session_token"])["email"] == "founder@acme.com"
 
     with store._connect() as conn:
         row = conn.execute("SELECT password_hash FROM auth_accounts WHERE email=?", ("founder@acme.com",)).fetchone()
         assert row["password_hash"].startswith("pbkdf2_sha256$210000$")
         assert pw_one not in row["password_hash"]
 
-    # Second account defaults to analyst
+    # Public registration always creates analyst (never auto-elevates to admin)
     reg2 = store.register_account("analyst@acme.com", pw_one)
     assert reg2["role"] == "analyst"
 
     # Sign out revokes session token
-    assert store.revoke_session(reg["session_token"]) is True
-    assert store.validate_session(reg["session_token"]) is None
+    assert store.revoke_session(boot["session_token"]) is True
+    assert store.validate_session(boot["session_token"]) is None
 
-    # Sign in works and updates password cleanly
+    # Sign in works and updates password cleanly (and revokes older sessions)
     authed = store.authenticate_account("founder@acme.com", pw_one)
     assert authed["email"] == "founder@acme.com"
     store.change_password("founder@acme.com", pw_one, pw_two)
+    assert store.validate_session(authed["session_token"]) is None
     assert store.authenticate_account("founder@acme.com", pw_two)["email"] == "founder@acme.com"
 
     # Brute-force protection locks out after 5 failed attempts
     for _ in range(5):
         with pytest.raises(AuthorizationError):
-            store.authenticate_account("analyst@acme.com", "wrong_" + "attempt")
+            store.authenticate_account("analyst@acme.com", "Wrong_" + "Attempt_1")
     with pytest.raises(AuthorizationError) as locked_exc:
         store.authenticate_account("analyst@acme.com", pw_one)
     assert locked_exc.value.error_code == "account_locked"

@@ -207,11 +207,10 @@ These papers provide research methods, not a ready-made SQLGuard product. This i
 
 ## Limitations and safety
 
-- Organization database connections support PostgreSQL; SQLite uploads and the demo remain supported. Other database engines are not included.
-- Semantic rules cannot establish correctness; ambiguous language and domain-specific business rules need context.
-- Candidate SQL is not accepted automatically and must be reviewed by a person.
-- The API has no built-in rate limiting or user accounts. Put it behind a managed gateway if needed.
-- Add your own monitoring, quotas, and retention policy before handling production data.
+- Production single-host Docker Compose deployment (`docker-compose.prod.yml`) includes Caddy automatic HTTPS, PostgreSQL 16, shared-volume WAL SQLite governance/audit/rate-limit storage, RBAC, and one-time administrator bootstrap (`SQLGUARD_ADMIN_BOOTSTRAP_TOKEN`). Multi-replica cloud deployments still require migrating `GovernanceStore` to PostgreSQL and rate limiting to Redis.
+- Live database execution is verified on SQLite; PostgreSQL timeout/read-only flows and external cloud warehouse adapters (`Snowflake`, `BigQuery`, `Redshift`, `Databricks`, `SQL Server`, `Oracle`) are tested with mocks in CI and require live staging credentials before production use on those warehouses.
+- Semantic rules cannot establish correctness; ambiguous language and domain-specific business rules need context. Candidate SQL is never accepted automatically and must be reviewed by a person.
+- Add external uptime alerting, automated off-host backups, and scheduled retention jobs before handling critical production workloads.
 - Benchmark databases are cleaner than most business databases, so held-out evaluation and real-schema trials matter.
 
 ## License

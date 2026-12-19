@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from .config import SQLGuardSettings
 from .core import QueryPreview, _json_value
 from .exceptions import DatabaseConnectionError
+from .logging_utils import redact_secrets
 from .parser import normalize_dialect
 
 
@@ -138,6 +140,11 @@ class PostgreSQLAdapter(DatabaseAdapter):
             raise DatabaseConnectionError("PostgreSQLAdapter requires a postgresql:// connection URL.")
         if parsed.drivername in {"postgres", "postgresql"}:
             parsed = parsed.set(drivername="postgresql+psycopg")
+        if SQLGuardSettings.from_env().postgres_require_tls:
+            host = (parsed.host or "").lower()
+            sslmode = str(parsed.query.get("sslmode", "")).lower()
+            if host not in {"localhost", "127.0.0.1", "postgres"} and sslmode not in {"require", "verify-ca", "verify-full"}:
+                raise DatabaseConnectionError("PostgreSQL TLS (sslmode=require or stronger) is required in production.")
         self._engine = sa.create_engine(
             parsed,
             pool_pre_ping=True,
@@ -152,8 +159,9 @@ class PostgreSQLAdapter(DatabaseAdapter):
     def test_connection(self, timeout_seconds: float = 5.0) -> dict[str, Any]:
         try:
             with self._get_engine().connect() as conn:
+                timeout_ms = max(100, min(int(timeout_seconds * 1000), 30_000))
                 conn.exec_driver_sql("SET TRANSACTION READ ONLY")
-                conn.exec_driver_sql(f"SET LOCAL statement_timeout = {int(timeout_seconds * 1000)}")
+                conn.exec_driver_sql(f"SET LOCAL statement_timeout = {timeout_ms}")
                 conn.exec_driver_sql("SELECT 1").fetchone()
             return {"status": "ok", "adapter": self.adapter_name, "dialect": self.dialect}
         except Exception as exc:
@@ -164,8 +172,9 @@ class PostgreSQLAdapter(DatabaseAdapter):
 
         engine = self._get_engine()
         with engine.connect() as conn:
+            timeout_ms = max(100, min(int(timeout_seconds * 1000), 30_000))
             conn.exec_driver_sql("SET TRANSACTION READ ONLY")
-            conn.exec_driver_sql(f"SET LOCAL statement_timeout = {int(timeout_seconds * 1000)}")
+            conn.exec_driver_sql(f"SET LOCAL statement_timeout = {timeout_ms}")
             inspector = inspect(conn)
             names = sorted(inspector.get_table_names(schema=self.schema_name) + inspector.get_view_names(schema=self.schema_name))[:200]
             stmts = []
@@ -180,16 +189,17 @@ class PostgreSQLAdapter(DatabaseAdapter):
         started = time.perf_counter()
         try:
             with self._get_engine().connect() as conn:
+                timeout_ms = max(100, min(int(timeout_seconds * 1000), 30_000))
                 conn.exec_driver_sql("SET TRANSACTION READ ONLY")
-                conn.exec_driver_sql(f"SET LOCAL statement_timeout = {int(timeout_seconds * 1000)}")
-                conn.exec_driver_sql(f"SET LOCAL idle_in_transaction_session_timeout = {int(timeout_seconds * 1000)}")
+                conn.exec_driver_sql(f"SET LOCAL statement_timeout = {timeout_ms}")
+                conn.exec_driver_sql(f"SET LOCAL idle_in_transaction_session_timeout = {timeout_ms}")
                 res = conn.exec_driver_sql(sql)
                 cols = list(res.keys())
                 data = res.fetchmany(max_rows + 1)
                 res.close()
                 return _build_preview(cols, data, max_rows, started)
         except Exception as exc:
-            p = QueryPreview(error=str(exc))
+            p = QueryPreview(error=redact_secrets(str(exc)))
             p.elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
             return p
 

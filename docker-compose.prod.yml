@@ -1,0 +1,124 @@
+services:
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SQLGUARD_DOMAIN: ${SQLGUARD_DOMAIN:?Set SQLGUARD_DOMAIN to your HTTPS hostname}
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      sqlguard-api:
+        condition: service_healthy
+      sqlguard-ui:
+        condition: service_healthy
+    networks:
+      - sqlguard_internal
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sqlguard_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: sqlguard_control
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./examples/scim_schema.sql:/docker-entrypoint-initdb.d/01_scim.sql:ro
+      - ./examples/audit_schema.sql:/docker-entrypoint-initdb.d/02_audit.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sqlguard_admin -d sqlguard_control"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - sqlguard_internal
+
+  sqlguard-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PORT: "10000"
+      SQLGUARD_ENV: "production"
+      SQLGUARD_API_REQUIRE_AUTH: "true"
+      SQLGUARD_API_TOKEN: ${SQLGUARD_API_TOKEN:?Set SQLGUARD_API_TOKEN in .env (min 32 chars)}
+      SQLGUARD_ADMIN_BOOTSTRAP_TOKEN: ${SQLGUARD_ADMIN_BOOTSTRAP_TOKEN:-}
+      SQLGUARD_CORS_ORIGINS: https://${SQLGUARD_DOMAIN:?Set SQLGUARD_DOMAIN}
+      SQLGUARD_DATA_DIR: /var/lib/sqlguard
+      SQLGUARD_LOG_JSON: "true"
+      SQLGUARD_POSTGRES_REQUIRE_TLS: ${SQLGUARD_POSTGRES_REQUIRE_TLS:-true}
+      SQLGUARD_ALLOW_EXTERNAL_LLM: ${SQLGUARD_ALLOW_EXTERNAL_LLM:-false}
+      SQLGUARD_LLM_PROVIDER: ${SQLGUARD_LLM_PROVIDER:-openai}
+      SQLGUARD_LLM_MODEL: ${SQLGUARD_LLM_MODEL:-gpt-4o-mini}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    volumes:
+      - sqlguard_runtime:/var/lib/sqlguard
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.getenv('PORT','10000')+'/ready', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - sqlguard_internal
+
+  sqlguard-ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.streamlit
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PORT: "10000"
+      SQLGUARD_ENV: "production"
+      SQLGUARD_COOKIE_SECURE: "true"
+      SQLGUARD_ADMIN_BOOTSTRAP_TOKEN: ${SQLGUARD_ADMIN_BOOTSTRAP_TOKEN:-}
+      SQLGUARD_DATA_DIR: /var/lib/sqlguard
+      SQLGUARD_POSTGRES_REQUIRE_TLS: ${SQLGUARD_POSTGRES_REQUIRE_TLS:-true}
+      SQLGUARD_ALLOW_EXTERNAL_LLM: ${SQLGUARD_ALLOW_EXTERNAL_LLM:-false}
+      SQLGUARD_LLM_PROVIDER: ${SQLGUARD_LLM_PROVIDER:-openai}
+      SQLGUARD_LLM_MODEL: ${SQLGUARD_LLM_MODEL:-gpt-4o-mini}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    volumes:
+      - sqlguard_runtime:/var/lib/sqlguard
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.getenv('PORT','10000')+'/_stcore/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      sqlguard-api:
+        condition: service_healthy
+    networks:
+      - sqlguard_internal
+
+volumes:
+  pg_data:
+  sqlguard_runtime:
+  caddy_data:
+  caddy_config:
+
+networks:
+  sqlguard_internal:
+    driver: bridge
