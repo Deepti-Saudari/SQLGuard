@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 
 import streamlit as st
-import streamlit.components.v1 as components
 
 from . import SQLGuard
 from .access import database_url_for_identity
@@ -358,6 +357,134 @@ div[data-testid="stRadio"] [role="radiogroup"] label:has([aria-checked="true"]) 
   transform: translateY(-4px); border-color: var(--glass-border-hi);
   box-shadow: 0 14px 32px rgba(0, 0, 0, 0.34);
 }
+/* Responsive Hero + Unique Animated SQL Firewall SVG */
+.sg-hero-card {
+  position: relative; overflow: hidden; border-radius: 22px;
+  border: 1px solid var(--glass-border); margin: 0.25rem 0 1.15rem;
+  background:
+    radial-gradient(ellipse 65% 85% at 80% 45%, rgba(56, 189, 248, 0.14), transparent 65%),
+    radial-gradient(ellipse 55% 75% at 15% 85%, rgba(16, 185, 129, 0.11), transparent 60%),
+    linear-gradient(130deg, #080e1b 0%, #0c1527 55%, #101c35 100%);
+  padding: 1.55rem 1.85rem;
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.38);
+  animation: sgSlideUp 0.55s cubic-bezier(.16, 1, .3, 1) both;
+}
+.sg-hero-grid {
+  display: grid; grid-template-columns: minmax(0, 1.02fr) minmax(0, 1.08fr);
+  gap: 1.5rem; align-items: center;
+}
+.sg-hero-eyebrow {
+  display: inline-flex; align-items: center; gap: 0.48rem;
+  font-size: 0.68rem; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase;
+  color: #7dd3fc; background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.32); padding: 0.3rem 0.72rem; border-radius: 999px;
+}
+.sg-hero-title {
+  font-family: 'Plus Jakarta Sans', sans-serif; font-size: clamp(1.75rem, 2.9vw, 2.55rem);
+  line-height: 1.08; letter-spacing: -0.035em; margin: 0.85rem 0 0.7rem; color: #f8fafc; font-weight: 800;
+}
+.sg-hero-title span {
+  background: linear-gradient(90deg, #38bdf8, #34d399);
+  -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+}
+.sg-hero-sub { font-size: 0.92rem; line-height: 1.62; color: #94a3b8; margin: 0; max-width: 520px; }
+.sg-hero-art {
+  border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 18px;
+  background: rgba(5, 9, 17, 0.75); padding: 0.65rem; position: relative; overflow: hidden;
+}
+.sg-hero-art svg { width: 100%; height: auto; display: block; }
+@keyframes sgOrbitSpin { to { transform: rotate(360deg); } }
+@keyframes sgOrbitSpinRev { to { transform: rotate(-360deg); } }
+@keyframes sgBeamSweep {
+  0% { transform: translateX(-120%); opacity: 0; }
+  20% { opacity: 0.85; }
+  80% { opacity: 0.85; }
+  100% { transform: translateX(340%); opacity: 0; }
+}
+.sg-orbit-cw { transform-box: fill-box; transform-origin: center; animation: sgOrbitSpin 16s linear infinite; }
+.sg-orbit-ccw { transform-box: fill-box; transform-origin: center; animation: sgOrbitSpinRev 22s linear infinite; }
+.sg-laser-beam { animation: sgBeamSweep 4.2s ease-in-out infinite; }
+
+/* Responsive Verdict Radar Card (zero iframe clipping) */
+.sg-radar-card {
+  display: grid; grid-template-columns: 146px minmax(0, 1fr); gap: 1.25rem; align-items: center;
+  border: 1px solid var(--glass-border); border-radius: 18px;
+  background: linear-gradient(135deg, rgba(11, 17, 30, 0.92), rgba(15, 24, 42, 0.88));
+  padding: 1.1rem 1.35rem; margin-bottom: 0.9rem;
+  animation: sgSlideUp 0.45s cubic-bezier(.16, 1, .3, 1) both;
+}
+.sg-gauge-wrap {
+  position: relative; width: 130px; height: 130px; margin: 0 auto;
+  display: flex; align-items: center; justify-content: center;
+}
+.sg-gauge-wrap svg { width: 126px; height: 126px; transform: rotate(-90deg); }
+.sg-gauge-val {
+  position: absolute; text-align: center;
+  font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 800; font-size: 1.55rem; color: #f8fafc; line-height: 1.1;
+}
+.sg-gauge-sub { font-size: 0.58rem; color: #94a3b8; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; margin-top: 2px; }
+.sg-radar-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+.sg-radar-pill {
+  font-family: 'JetBrains Mono', monospace; font-size: 0.7rem; font-weight: 700;
+  padding: 0.24rem 0.65rem; border-radius: 999px; background: rgba(15, 23, 42, 0.92);
+}
+.sg-radar-note { font-size: 0.84rem; color: #cbd5e1; margin-bottom: 0.75rem; line-height: 1.48; }
+.sg-band-bar {
+  position: relative; height: 12px; border-radius: 999px; overflow: hidden;
+  display: grid; grid-template-columns: 30fr 40fr 30fr;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+.sg-z-safe { background: rgba(16, 185, 129, 0.36); }
+.sg-z-mid { background: rgba(245, 158, 11, 0.4); }
+.sg-z-bad { background: rgba(244, 63, 94, 0.42); }
+.sg-needle-wrap { position: relative; height: 16px; margin-top: -14px; }
+.sg-needle {
+  position: absolute; top: 0; width: 14px; height: 14px; border-radius: 50%;
+  background: #ffffff; transform: translateX(-50%);
+}
+.sg-band-scale {
+  display: flex; justify-content: space-between; font-family: 'JetBrains Mono', monospace;
+  font-size: 0.65rem; color: #64748b; margin-top: 0.22rem;
+}
+
+/* Responsive Benchmark Chart */
+.sg-bench-card {
+  border: 1px solid var(--glass-border); border-radius: 18px;
+  background: rgba(11, 17, 30, 0.88); padding: 1.05rem 1.25rem; margin-bottom: 1rem;
+  animation: sgSlideUp 0.45s ease-out both;
+}
+.sg-bench-row {
+  display: grid; grid-template-columns: minmax(180px, 1.15fr) 1fr 1fr minmax(175px, 0.9fr);
+  gap: 0.8rem; align-items: center; padding: 0.72rem 0;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+.sg-bench-row:last-child { border-bottom: none; }
+.sg-bench-name { font-size: 0.82rem; font-weight: 700; color: #f8fafc; }
+.sg-bar-track {
+  height: 22px; background: rgba(15, 23, 42, 0.95); border-radius: 8px;
+  overflow: hidden; border: 1px solid rgba(148, 163, 184, 0.18);
+}
+@keyframes sgBarGrow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.sg-bar-fill {
+  height: 100%; border-radius: 8px; display: flex; align-items: center; padding-left: 0.5rem;
+  font-family: 'JetBrains Mono', monospace; font-size: 0.68rem; font-weight: 700; color: #04101d;
+  transform-origin: left center; animation: sgBarGrow 0.9s cubic-bezier(.16, 1, .3, 1) both;
+}
+.sg-bar-fill.f1 { background: linear-gradient(90deg, #38bdf8, #34d399); }
+.sg-bar-fill.auc { background: linear-gradient(90deg, #818cf8, #38bdf8); }
+.sg-bench-stat { font-family: 'JetBrains Mono', monospace; font-size: 0.7rem; color: #94a3b8; text-align: right; }
+
+@media (max-width: 980px) {
+  .sg-hero-grid { grid-template-columns: 1fr; }
+  .sg-bench-row { grid-template-columns: 1fr; gap: 0.45rem; }
+  .sg-bench-stat { text-align: left; }
+}
+@media (max-width: 640px) {
+  .block-container { padding: 0.7rem 0.9rem 2rem; }
+  .sg-hero-card { padding: 1.15rem 1.05rem; }
+  .sg-radar-card { grid-template-columns: 1fr; text-align: center; }
+  .sg-radar-pills { justify-content: center; }
+}
 .sg-scen-tag {
   display: inline-block; font-size: 0.62rem; font-weight: 800; letter-spacing: 0.1em;
   padding: 0.2rem 0.55rem; border-radius: 999px; margin-bottom: 0.55rem;
@@ -413,272 +540,112 @@ SHIELD = """
 """
 
 
-def _hero_widget(mode_label: str, model_label: str) -> None:
-    """Interactive animated HTML5/JS hero illustrating SQLGuard's semantic interception pipeline."""
+def _hero_widget(mode_label: str, model_label: str, *, compact: bool = False) -> None:
+    """Responsive animated hero with bespoke SVG SQL interception stream (no iframe clipping)."""
     safe_mode = html.escape(mode_label)
     safe_model = html.escape(model_label)
-    widget_html = f"""
-    <!doctype html>
-    <html>
-    <head>
-    <meta charset="utf-8">
-    <style>
-      @import url('https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@700;800&display=swap');
-      * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-      body {{
-        background: transparent; color: #eef4fc;
-        font-family: 'Inter', system-ui, sans-serif; overflow: hidden;
-      }}
-      .hero {{
-        position: relative; border-radius: 22px; overflow: hidden;
-        border: 1px solid rgba(148, 163, 184, 0.2);
-        background:
-          radial-gradient(ellipse 65% 85% at 80% 45%, rgba(56, 189, 248, 0.14), transparent 65%),
-          radial-gradient(ellipse 55% 75% at 15% 85%, rgba(16, 185, 129, 0.1), transparent 60%),
-          linear-gradient(125deg, #090f1d 0%, #0d1628 55%, #0f1b33 100%);
-        padding: 22px 26px; display: grid; grid-template-columns: 1.02fr 1.18fr; gap: 22px;
-        min-height: 298px;
-      }}
-      .eyebrow {{
-        display: inline-flex; align-items: center; gap: 8px;
-        font-size: 11px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase;
-        color: #7dd3fc; background: rgba(56, 189, 248, 0.12);
-        border: 1px solid rgba(56, 189, 248, 0.3); padding: 4px 10px; border-radius: 999px;
-      }}
-      .pulse-dot {{ width: 7px; height: 7px; border-radius: 50%; background: #38bdf8; animation: pulse 1.8s infinite; }}
-      @keyframes pulse {{ 0%,100% {{ box-shadow: 0 0 0 0 rgba(56,189,248,.6); }} 50% {{ box-shadow: 0 0 0 6px rgba(56,189,248,0); }} }}
-      h1 {{
-        font-family: 'Plus Jakarta Sans', sans-serif; font-size: 32px; line-height: 1.08;
-        letter-spacing: -0.035em; margin: 12px 0 10px; color: #f8fafc;
-      }}
-      h1 span {{ background: linear-gradient(90deg, #38bdf8, #34d399); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }}
-      .sub {{ font-size: 13.5px; line-height: 1.55; color: #94a3b8; max-width: 470px; }}
-      .chips {{ display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; }}
-      .chip {{
-        font-size: 11px; font-weight: 600; color: #cbd5e1;
-        background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(148, 163, 184, 0.2);
-        padding: 4px 9px; border-radius: 8px;
-      }}
-
-      /* Right interactive pipeline stage */
-      .stage {{
-        display: flex; flex-direction: column; justify-content: space-between;
-        border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 16px;
-        background: rgba(6, 10, 18, 0.72); padding: 14px 16px; position: relative;
-      }}
-      .stage-top {{ display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }}
-      .stage-title {{ font-size: 11px; font-weight: 700; letter-spacing: 0.12em; color: #94a3b8; text-transform: uppercase; }}
-      .controls {{ display: flex; gap: 6px; }}
-      .btn {{
-        cursor: pointer; border: 1px solid rgba(148, 163, 184, 0.25); background: rgba(15, 23, 42, 0.9);
-        color: #cbd5e1; border-radius: 8px; padding: 3px 9px; font-size: 11px; font-weight: 600;
-        transition: all .18s ease;
-      }}
-      .btn:hover {{ border-color: #38bdf8; color: #fff; }}
-      .btn.active {{ border-color: #38bdf8; background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }}
-
-      .slide-box {{
-        border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 12px;
-        background: rgba(13, 20, 35, 0.85); padding: 11px 13px;
-        transition: opacity .35s ease, transform .35s cubic-bezier(.16, 1, .3, 1);
-      }}
-      .slide-box.out {{ opacity: 0; transform: translateX(-18px); }}
-      .q-text {{ font-size: 12.5px; font-weight: 600; color: #f1f5f9; margin-bottom: 6px; }}
-      .sql-line {{
-        font-family: 'JetBrains Mono', monospace; font-size: 11.2px; line-height: 1.5;
-        color: #cbd5e1; background: #050810; border: 1px solid rgba(148, 163, 184, 0.14);
-        border-radius: 8px; padding: 7px 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      }}
-      .hl-bad {{ background: rgba(244, 63, 94, 0.24); color: #fda4af; border-bottom: 2px solid #f43f5e; padding: 0 4px; border-radius: 3px; }}
-      .hl-good {{ background: rgba(16, 185, 129, 0.22); color: #6ee7b7; border-bottom: 2px solid #10b981; padding: 0 4px; border-radius: 3px; }}
-
-      /* Animated Pipeline Track */
-      .pipe {{ display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 11px; position: relative; }}
-      .node {{
-        position: relative; border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 10px;
-        padding: 7px 6px; text-align: center; background: rgba(15, 23, 42, 0.72);
-        transition: all .28s ease;
-      }}
-      .node.lit {{
-        border-color: rgba(56, 189, 248, 0.65); background: rgba(56, 189, 248, 0.14);
-        transform: translateY(-2px); box-shadow: 0 6px 16px rgba(56, 189, 248, 0.18);
-      }}
-      .node.warn {{
-        border-color: rgba(244, 63, 94, 0.7); background: rgba(244, 63, 94, 0.16);
-        box-shadow: 0 6px 18px rgba(244, 63, 94, 0.2);
-      }}
-      .node.ok {{
-        border-color: rgba(16, 185, 129, 0.68); background: rgba(16, 185, 129, 0.15);
-        box-shadow: 0 6px 18px rgba(16, 185, 129, 0.18);
-      }}
-      .node-step {{ font-family: 'JetBrains Mono', monospace; font-size: 9.5px; color: #7dd3fc; font-weight: 700; }}
-      .node-name {{ font-size: 10.5px; font-weight: 650; color: #f1f5f9; margin-top: 2px; }}
-
-      .verdict-bar {{
-        margin-top: 10px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
-        padding: 8px 11px; border-radius: 10px; background: rgba(15, 23, 42, 0.88);
-        border: 1px solid rgba(148, 163, 184, 0.18); font-size: 11.5px;
-      }}
-      .badge {{
-        font-family: 'JetBrains Mono', monospace; font-size: 10.5px; font-weight: 700;
-        padding: 3px 8px; border-radius: 999px;
-      }}
-      .badge.bad {{ background: rgba(244, 63, 94, 0.2); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.4); }}
-      .badge.mid {{ background: rgba(245, 158, 11, 0.2); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.4); }}
-      .badge.good {{ background: rgba(16, 185, 129, 0.2); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.4); }}
-
-      @media (max-width: 820px) {{
-        .hero {{ grid-template-columns: 1fr; }}
-        h1 {{ font-size: 25px; }}
-      }}
-    </style>
-    </head>
-    <body>
-      <div class="hero">
-        <div>
-          <div class="eyebrow"><span class="pulse-dot"></span>{safe_mode} · {safe_model}</div>
-          <h1>Catch silent wrong SQL <span>before it hits reports.</span></h1>
-          <p class="sub">
-            Queries that execute without syntax errors can still answer the wrong question.
-            SQLGuard parses the AST, runs safely read-only, scores 50 semantic signals with ML, and routes only uncertain edge cases to an LLM.
-          </p>
-          <div class="chips">
-            <span class="chip">sqlglot AST</span>
-            <span class="chip">Read-Only Sandbox</span>
-            <span class="chip">50-Signal Classifier</span>
-            <span class="chip">0.30–0.70 LLM Gate</span>
-            <span class="chip">Side-by-Side Fix</span>
-          </div>
-        </div>
-
-        <div class="stage">
-          <div class="stage-top">
-            <span class="stage-title">LIVE INTERCEPTION SIMULATOR</span>
-            <div class="controls">
-              <button class="btn active" id="btn0" onclick="pickCase(0)">1</button>
-              <button class="btn" id="btn1" onclick="pickCase(1)">2</button>
-              <button class="btn" id="btn2" onclick="pickCase(2)">3</button>
-              <button class="btn" id="btn3" onclick="pickCase(3)">4</button>
-              <button class="btn" id="pauseBtn" onclick="togglePause()">Pause</button>
-            </div>
-          </div>
-
-          <div class="slide-box" id="slideBox">
-            <div class="q-text" id="qText"></div>
-            <div class="sql-line" id="sqlText"></div>
-          </div>
-
-          <div class="pipe" id="pipe">
-            <div class="node" id="n0"><div class="node-step">01</div><div class="node-name">AST Parse</div></div>
-            <div class="node" id="n1"><div class="node-step">02</div><div class="node-name">Sandbox Run</div></div>
-            <div class="node" id="n2"><div class="node-step">03</div><div class="node-name">50 Signals</div></div>
-            <div class="node" id="n3"><div class="node-step">04</div><div class="node-name">XGBoost</div></div>
-            <div class="node" id="n4"><div class="node-step">05</div><div class="node-name">LLM / Fix</div></div>
-          </div>
-
-          <div class="verdict-bar">
-            <span id="routeText" style="color:#cbd5e1;"></span>
-            <span class="badge" id="verdictBadge"></span>
-          </div>
-        </div>
-      </div>
-
-      <script>
-        const cases = [
-          {{
-            q: "Q: How many customers from India placed an order in 2025?",
-            sql: "SELECT <span class='hl-bad'>COUNT(*)</span> FROM customers c JOIN orders o ... <span class='hl-bad'>WHERE c.country = 'India'</span>",
-            route: "Flagged locally ($0 LLM): join fan-out + missing 2025 filter · Fix: 7 → 3",
-            badge: "LIKELY WRONG · 0.99",
-            cls: "bad",
-            finalNode: "warn"
-          }},
-          {{
-            q: "Q: How many customers from India placed an order in 2025?",
-            sql: "SELECT COUNT(DISTINCT c.id) FROM customers c JOIN orders o ... <span class='hl-bad'>WHERE o.order_date &gt;= '2025-01-01'</span>",
-            route: "Uncertain band [0.30–0.70] → Selective LLM review caught omitted India filter",
-            badge: "LLM VERIFIED · 0.61",
-            cls: "mid",
-            finalNode: "warn"
-          }},
-          {{
-            q: "Q: Show total sales by product category.",
-            sql: "SELECT <span class='hl-bad'>category, SUM(price)</span> FROM products <span class='hl-bad'>[no GROUP BY]</span>",
-            route: "Flagged locally ($0 LLM): unaggregated column returns 1 arbitrary row",
-            badge: "LIKELY WRONG · 0.98",
-            cls: "bad",
-            finalNode: "warn"
-          }},
-          {{
-            q: "Q: How many distinct customers from India ordered during 2025?",
-            sql: "SELECT <span class='hl-good'>COUNT(DISTINCT c.id)</span> ... <span class='hl-good'>WHERE c.country='India' AND o.order_date &gt;= '2025-01-01'</span>",
-            route: "Cleared locally ($0 LLM fast-path) · Read-only result: 3 customers",
-            badge: "LIKELY CORRECT · 0.02",
-            cls: "good",
-            finalNode: "ok"
-          }}
-        ];
-        let idx = 0, step = 0, paused = false;
-
-        function renderCase(i) {{
-          const box = document.getElementById('slideBox');
-          box.classList.add('out');
-          setTimeout(() => {{
-            const c = cases[i];
-            document.getElementById('qText').textContent = c.q;
-            document.getElementById('sqlText').innerHTML = c.sql;
-            document.getElementById('routeText').textContent = c.route;
-            const b = document.getElementById('verdictBadge');
-            b.textContent = c.badge;
-            b.className = 'badge ' + c.cls;
-            for (let k = 0; k < 4; k++) document.getElementById('btn' + k).classList.toggle('active', k === i);
-            box.classList.remove('out');
-          }}, 180);
-        }}
-
-        function tickPipeline() {{
-          for (let n = 0; n < 5; n++) {{
-            const el = document.getElementById('n' + n);
-            el.className = 'node';
-            if (n < step) el.classList.add('lit');
-            if (n === step) el.classList.add(n === 4 ? cases[idx].finalNode : 'lit');
-          }}
-          if (!paused) {{
-            step = (step + 1) % 6;
-            if (step === 0) {{
-              idx = (idx + 1) % cases.length;
-              renderCase(idx);
-            }}
-          }}
-        }}
-
-        function pickCase(i) {{
-          idx = i; step = 4;
-          renderCase(i);
-          tickPipeline();
-        }}
-
-        function togglePause() {{
-          paused = !paused;
-          document.getElementById('pauseBtn').textContent = paused ? 'Play' : 'Pause';
-        }}
-
-        renderCase(0);
-        tickPipeline();
-        setInterval(tickPipeline, 900);
-      </script>
-    </body>
-    </html>
-    """
-    components.html(widget_html, height=345, scrolling=False)
+    grid_style = "grid-template-columns:1fr;" if compact else ""
+    hero_html = "\n".join(line.lstrip() for line in f"""
+<section class="sg-hero-card">
+<div class="sg-hero-grid" style="{grid_style}">
+<div>
+<span class="sg-hero-eyebrow"><span class="sg-dot"></span>{safe_mode} · {safe_model}</span>
+<h1 class="sg-hero-title">Catch silent wrong SQL <span>before it hits reports.</span></h1>
+<p class="sg-hero-sub">SQLGuard parses every query with sqlglot, executes safely in read-only mode, scores 50 semantic and execution signals, and routes only uncertain edge cases to an LLM for side-by-side verification.</p>
+<div class="sg-chips" style="margin-top:0.95rem;">
+<span class="sg-chip"><b>01</b>sqlglot AST</span>
+<span class="sg-chip"><b>02</b>Read-Only Sandbox</span>
+<span class="sg-chip"><b>03</b>XGBoost Radar</span>
+<span class="sg-chip"><b>04</b>0.30–0.70 LLM Gate</span>
+<span class="sg-chip"><b>05</b>Side-by-Side Fix</span>
+</div>
+</div>
+<div class="sg-hero-art">
+<svg viewBox="0 0 620 295" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Animated SQLGuard semantic interception pipeline">
+<defs>
+<linearGradient id="sgPipeCyan" x1="0" y1="0" x2="1" y2="0">
+<stop offset="0%" stop-color="#38bdf8" stop-opacity="0.25"/>
+<stop offset="50%" stop-color="#38bdf8" stop-opacity="0.95"/>
+<stop offset="100%" stop-color="#818cf8" stop-opacity="0.4"/>
+</linearGradient>
+<linearGradient id="sgCoreGrad" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0%" stop-color="#0ea5e9"/>
+<stop offset="100%" stop-color="#6366f1"/>
+</linearGradient>
+<linearGradient id="sgLaser" x1="0" y1="0" x2="1" y2="0">
+<stop offset="0%" stop-color="#38bdf8" stop-opacity="0"/>
+<stop offset="50%" stop-color="#38bdf8" stop-opacity="0.65"/>
+<stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+</linearGradient>
+<clipPath id="sgSqlCardClip">
+<rect x="18" y="64" width="194" height="162" rx="14"/>
+</clipPath>
+</defs>
+<path d="M212 145 C 254 145, 258 145, 286 145" stroke="url(#sgPipeCyan)" stroke-width="2.5" stroke-dasharray="6 6">
+<animate attributeName="stroke-dashoffset" from="24" to="0" dur="1.4s" repeatCount="indefinite"/>
+</path>
+<path d="M352 125 C 392 125, 396 74, 434 74" stroke="#10b981" stroke-width="2.2" stroke-opacity="0.65" stroke-dasharray="5 6">
+<animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.6s" repeatCount="indefinite"/>
+</path>
+<path d="M356 145 C 392 145, 402 145, 434 145" stroke="#f59e0b" stroke-width="2.2" stroke-opacity="0.65" stroke-dasharray="5 6">
+<animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.8s" repeatCount="indefinite"/>
+</path>
+<path d="M352 165 C 392 165, 396 218, 434 218" stroke="#f43f5e" stroke-width="2.4" stroke-opacity="0.78" stroke-dasharray="5 6">
+<animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.2s" repeatCount="indefinite"/>
+</path>
+<circle r="4.5" fill="#38bdf8">
+<animateMotion dur="1.7s" repeatCount="indefinite" path="M212 145 C 254 145, 258 145, 286 145"/>
+</circle>
+<circle r="4" fill="#10b981">
+<animateMotion dur="2.2s" repeatCount="indefinite" path="M352 125 C 392 125, 396 74, 434 74"/>
+</circle>
+<circle r="4" fill="#f59e0b">
+<animateMotion dur="2.6s" repeatCount="indefinite" path="M356 145 C 392 145, 402 145, 434 145"/>
+</circle>
+<circle r="4.5" fill="#f43f5e">
+<animateMotion dur="1.9s" repeatCount="indefinite" path="M352 165 C 392 165, 396 218, 434 218"/>
+</circle>
+<rect x="18" y="64" width="194" height="162" rx="14" fill="#0b1323" stroke="rgba(148,163,184,0.28)"/>
+<g clip-path="url(#sgSqlCardClip)">
+<rect class="sg-laser-beam" x="18" y="64" width="58" height="162" fill="url(#sgLaser)"/>
+</g>
+<circle cx="35" cy="84" r="4.5" fill="#38bdf8"/>
+<text x="46" y="88" fill="#7dd3fc" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">LLM QUERY INPUT</text>
+<text x="30" y="114" fill="#e2e8f0" font-family="JetBrains Mono, monospace" font-size="10.5">SELECT COUNT(*)</text>
+<text x="30" y="134" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="10">FROM customers c</text>
+<text x="30" y="152" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="10">JOIN orders o ON ...</text>
+<rect x="28" y="164" width="150" height="22" rx="6" fill="rgba(244,63,94,0.18)" stroke="rgba(244,63,94,0.55)"/>
+<text x="35" y="179" fill="#fda4af" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="700">WHERE c.country='India'</text>
+<text x="30" y="209" fill="#64748b" font-family="Inter, sans-serif" font-size="9.5">Runs cleanly · misses 2025</text>
+<circle class="sg-orbit-cw" cx="320" cy="145" r="56" stroke="rgba(56,189,248,0.28)" stroke-width="1.3" stroke-dasharray="6 8"/>
+<circle class="sg-orbit-ccw" cx="320" cy="145" r="44" stroke="rgba(129,140,248,0.42)" stroke-width="1.5" stroke-dasharray="14 7"/>
+<circle cx="320" cy="145" r="34" fill="#091122" stroke="url(#sgCoreGrad)" stroke-width="2.5"/>
+<text x="320" y="141" text-anchor="middle" fill="#f8fafc" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" font-weight="800">AST + ML</text>
+<text x="320" y="156" text-anchor="middle" fill="#7dd3fc" font-family="JetBrains Mono, monospace" font-size="9" font-weight="700">50 SIGNALS</text>
+<rect x="434" y="42" width="168" height="58" rx="12" fill="rgba(16,185,129,0.12)" stroke="rgba(16,185,129,0.48)"/>
+<text x="448" y="64" fill="#6ee7b7" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="700">SAFE &lt; 0.30 · $0 LLM</text>
+<text x="448" y="83" fill="#e2e8f0" font-family="Inter, sans-serif" font-size="10.5" font-weight="600">Fast-path cleared</text>
+<rect x="434" y="114" width="168" height="58" rx="12" fill="rgba(245,158,11,0.12)" stroke="rgba(245,158,11,0.48)"/>
+<text x="448" y="136" fill="#fcd34d" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="700">0.30–0.70 · LLM GATE</text>
+<text x="448" y="155" fill="#e2e8f0" font-family="Inter, sans-serif" font-size="10.5" font-weight="600">9.8% routed to review</text>
+<rect x="434" y="186" width="168" height="66" rx="12" fill="rgba(244,63,94,0.14)" stroke="rgba(244,63,94,0.58)"/>
+<text x="448" y="208" fill="#fda4af" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="700">FLAGGED · 0.99 RISK</text>
+<text x="448" y="226" fill="#f8fafc" font-family="Inter, sans-serif" font-size="10.5" font-weight="600">Fan-out + missing 2025</text>
+<text x="448" y="241" fill="#6ee7b7" font-family="JetBrains Mono, monospace" font-size="9.5">Fix preview: 7 → 3 rows</text>
+</svg>
+</div>
+</div>
+</section>
+""".splitlines() if line.strip())
+    st.markdown(hero_html, unsafe_allow_html=True)
 
 
 def _verdict_radar_widget(report) -> None:
-    """Animated SVG risk gauge + 3-zone routing band indicator for the current report."""
+    """Responsive pure-CSS/SVG animated risk gauge and 3-zone routing band."""
     score = max(0.0, min(1.0, float(report.risk_score)))
     pct = int(round(score * 100))
     if score >= 0.7:
-        accent, status_label, band_note = "#f43f5e", "HIGH RISK (> 0.70)", "Flagged locally — review suspect clause or run AI fix"
+        accent, status_label, band_note = "#f43f5e", "HIGH RISK (> 0.70)", "Flagged locally — inspect the highlighted clause or run an AI fix"
     elif score >= 0.3:
         accent, status_label, band_note = "#f59e0b", "UNCERTAIN BAND (0.30–0.70)", (
             f"Selective LLM review ran: {report.ai_review}" if getattr(report, "llm_reviewed", False)
@@ -690,98 +657,54 @@ def _verdict_radar_widget(report) -> None:
     clause = html.escape(report.suspect_clause or "NONE")
     short_score_type = "ML PROB" if "trained" in report.score_type.lower() else "HEURISTIC"
     safe_band_note = html.escape(band_note)
-    circumference = 251.2  # 2 * pi * 40
+    circumference = 251.2
     target_offset = circumference * (1.0 - score)
 
-    widget = f"""
-    <!doctype html>
-    <html><head><meta charset="utf-8">
-    <style>
-      @import url('https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&family=JetBrains+Mono:wght@600;700&family=Plus+Jakarta+Sans:wght@700;800&display=swap');
-      * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-      body {{ background: transparent; color: #eef4fc; font-family: 'Inter', sans-serif; }}
-      .radar {{
-        display: grid; grid-template-columns: 150px 1fr; gap: 18px; align-items: center;
-        border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 16px;
-        background: linear-gradient(135deg, rgba(11, 17, 30, 0.92), rgba(15, 24, 42, 0.88));
-        padding: 16px 20px;
-      }}
-      .gauge-wrap {{ position: relative; width: 136px; height: 136px; margin: 0 auto; display: flex; align-items: center; justify-content: center; }}
-      svg {{ width: 128px; height: 128px; transform: rotate(-90deg); }}
-      .track {{ fill: none; stroke: rgba(148, 163, 184, 0.16); stroke-width: 10; }}
-      .arc {{
-        fill: none; stroke: {accent}; stroke-width: 10; stroke-linecap: round;
-        stroke-dasharray: {circumference}; stroke-dashoffset: {circumference};
-        transition: stroke-dashoffset 1.05s cubic-bezier(.16, 1, .3, 1);
-      }}
-      .gauge-val {{
-        position: absolute; text-align: center;
-        font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 800; font-size: 24px; color: #f8fafc; line-height: 1.1;
-      }}
-      .gauge-sub {{ font-size: 9.5px; color: #94a3b8; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; margin-top: 2px; }}
-      .top-row {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }}
-      .pill {{
-        font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700;
-        padding: 3px 9px; border-radius: 999px;
-        color: {accent}; background: rgba(15, 23, 42, 0.9); border: 1px solid {accent};
-      }}
-      .clause-pill {{
-        font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700;
-        padding: 3px 9px; border-radius: 999px; color: #7dd3fc;
-        background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35);
-      }}
-      .note {{ font-size: 12.5px; color: #cbd5e1; margin-bottom: 11px; }}
-      .band-bar {{
-        position: relative; height: 12px; border-radius: 999px; overflow: hidden;
-        display: grid; grid-template-columns: 30fr 40fr 30fr;
-        border: 1px solid rgba(148, 163, 184, 0.22);
-      }}
-      .z-safe {{ background: rgba(16, 185, 129, 0.35); }}
-      .z-mid {{ background: rgba(245, 158, 11, 0.38); }}
-      .z-bad {{ background: rgba(244, 63, 94, 0.4); }}
-      .needle-wrap {{ position: relative; height: 16px; margin-top: -14px; }}
-      .needle {{
-        position: absolute; top: 0; left: 0%; width: 14px; height: 14px; border-radius: 50%;
-        background: #ffffff; border: 3px solid {accent}; transform: translateX(-50%);
-        box-shadow: 0 0 12px {accent}; transition: left 1.05s cubic-bezier(.16, 1, .3, 1);
-      }}
-      .scale {{ display: flex; justify-content: space-between; font-family: 'JetBrains Mono', monospace; font-size: 10px; color: #64748b; margin-top: 3px; }}
-    </style></head>
-    <body>
-      <div class="radar">
-        <div class="gauge-wrap">
-          <svg viewBox="0 0 100 100">
-            <circle class="track" cx="50" cy="50" r="40"/>
-            <circle class="arc" id="arc" cx="50" cy="50" r="40"/>
-          </svg>
-          <div class="gauge-val">{score:.2f}<div class="gauge-sub">{short_score_type}</div></div>
-        </div>
-        <div>
-          <div class="top-row">
-            <span class="pill">{status_label}</span>
-            <span class="clause-pill">SUSPECT CLAUSE: {clause}</span>
-          </div>
-          <div class="note">{safe_band_note}</div>
-          <div class="band-bar">
-            <div class="z-safe" title="Safe < 0.30"></div>
-            <div class="z-mid" title="Uncertain LLM Gate 0.30 - 0.70"></div>
-            <div class="z-bad" title="High Risk > 0.70"></div>
-          </div>
-          <div class="needle-wrap"><div class="needle" id="needle"></div></div>
-          <div class="scale"><span>0.00 Safe</span><span>0.30 LLM Gate</span><span>0.70 Flagged</span><span>1.00</span></div>
-        </div>
-      </div>
-      <script>
-        requestAnimationFrame(() => {{
-          setTimeout(() => {{
-            document.getElementById('arc').style.strokeDashoffset = '{target_offset:.2f}';
-            document.getElementById('needle').style.left = '{pct}%';
-          }}, 60);
-        }});
-      </script>
-    </body></html>
-    """
-    components.html(widget, height=185, scrolling=False)
+    radar_html = "\n".join(line.lstrip() for line in f"""
+<style>
+@keyframes sgGauge_{pct} {{
+from {{ stroke-dashoffset: {circumference}; }}
+to {{ stroke-dashoffset: {target_offset:.2f}; }}
+}}
+@keyframes sgNeedle_{pct} {{
+from {{ left: 0%; }}
+to {{ left: {pct}%; }}
+}}
+.sg-arc-{pct} {{
+fill: none; stroke: {accent}; stroke-width: 10; stroke-linecap: round;
+stroke-dasharray: {circumference}; stroke-dashoffset: {target_offset:.2f};
+animation: sgGauge_{pct} 1.05s cubic-bezier(.16, 1, .3, 1) both;
+}}
+.sg-needle-{pct} {{
+left: {pct}%; border: 3px solid {accent}; box-shadow: 0 0 12px {accent};
+animation: sgNeedle_{pct} 1.05s cubic-bezier(.16, 1, .3, 1) both;
+}}
+</style>
+<div class="sg-radar-card">
+<div class="sg-gauge-wrap">
+<svg viewBox="0 0 100 100">
+<circle cx="50" cy="50" r="40" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="10"/>
+<circle class="sg-arc-{pct}" cx="50" cy="50" r="40"/>
+</svg>
+<div class="sg-gauge-val">{score:.2f}<div class="sg-gauge-sub">{short_score_type}</div></div>
+</div>
+<div>
+<div class="sg-radar-pills">
+<span class="sg-radar-pill" style="color:{accent};border:1px solid {accent};">{status_label}</span>
+<span class="sg-radar-pill" style="color:#7dd3fc;border:1px solid rgba(56,189,248,0.38);background:rgba(56,189,248,0.12);">SUSPECT CLAUSE: {clause}</span>
+</div>
+<div class="sg-radar-note">{safe_band_note}</div>
+<div class="sg-band-bar">
+<div class="sg-z-safe" title="Safe < 0.30"></div>
+<div class="sg-z-mid" title="Uncertain LLM Gate 0.30 - 0.70"></div>
+<div class="sg-z-bad" title="High Risk > 0.70"></div>
+</div>
+<div class="sg-needle-wrap"><div class="sg-needle sg-needle-{pct}"></div></div>
+<div class="sg-band-scale"><span>0.00 Safe</span><span>0.30 LLM Gate</span><span>0.70 Flagged</span><span>1.00</span></div>
+</div>
+</div>
+""".splitlines() if line.strip())
+    st.markdown(radar_html, unsafe_allow_html=True)
 
 
 def _highlight_sql_html(sql: str, suspect_clause: str | None) -> str:
@@ -926,7 +849,7 @@ def _login_screen(auth_config) -> None:
     """, unsafe_allow_html=True)
     left, right = st.columns([1.22, 0.78], gap="large", vertical_alignment="center")
     with left:
-        _hero_widget("SEMANTIC SQL INSPECTOR", "XGBOOST + SELECTIVE LLM")
+        _hero_widget("SEMANTIC SQL INSPECTOR", "XGBOOST + SELECTIVE LLM", compact=True)
     with right:
         st.markdown(
             '<div class="sg-login-card">'
@@ -1531,52 +1454,15 @@ def _benchmark_tab() -> None:
         f1_pct = round(float(row["f1"]) * 100, 1)
         auc_pct = round(float(row["roc_auc"]) * 100, 1)
         llm_1k = float(row["llm_calls_per_1k"])
-        bars_html.append(f"""
-        <div class="row">
-          <div class="mname">{html.escape(row['method'])}</div>
-          <div class="bar-wrap"><div class="bar f1" data-w="{f1_pct}%"><span>F1 {row['f1']:.3f}</span></div></div>
-          <div class="bar-wrap"><div class="bar auc" data-w="{auc_pct}%"><span>AUC {row['roc_auc']:.3f}</span></div></div>
-          <div class="stat">P={row['precision']:.3f} · R={row['recall']:.3f} · LLM/1k={llm_1k:.1f}</div>
-        </div>
-        """)
-
-    chart_html = f"""
-    <!doctype html><html><head><meta charset="utf-8">
-    <style>
-      @import url('https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&family=JetBrains+Mono:wght@600&display=swap');
-      * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-      body {{ background: transparent; color: #eef4fc; font-family: 'Inter', sans-serif; }}
-      .card {{
-        border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 16px;
-        background: rgba(11, 17, 30, 0.85); padding: 16px 18px;
-      }}
-      .row {{
-        display: grid; grid-template-columns: 230px 1fr 1fr 225px; gap: 12px; align-items: center;
-        padding: 10px 0; border-bottom: 1px solid rgba(148, 163, 184, 0.1);
-      }}
-      .row:last-child {{ border-bottom: none; }}
-      .mname {{ font-size: 12.5px; font-weight: 700; color: #f8fafc; }}
-      .bar-wrap {{ height: 22px; background: rgba(15, 23, 42, 0.9); border-radius: 8px; overflow: hidden; border: 1px solid rgba(148, 163, 184, 0.15); }}
-      .bar {{
-        height: 100%; width: 0%; border-radius: 8px; display: flex; align-items: center; padding-left: 8px;
-        font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 600; color: #04101d;
-        transition: width 0.95s cubic-bezier(.16, 1, .3, 1);
-      }}
-      .bar.f1 {{ background: linear-gradient(90deg, #38bdf8, #34d399); }}
-      .bar.auc {{ background: linear-gradient(90deg, #818cf8, #38bdf8); }}
-      .stat {{ font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #94a3b8; text-align: right; }}
-      @media (max-width: 900px) {{ .row {{ grid-template-columns: 1fr; gap: 6px; }} .stat {{ text-align: left; }} }}
-    </style></head>
-    <body>
-      <div class="card">{''.join(bars_html)}</div>
-      <script>
-        setTimeout(() => {{
-          document.querySelectorAll('.bar').forEach(el => {{ el.style.width = el.dataset.w; }});
-        }}, 80);
-      </script>
-    </body></html>
-    """
-    components.html(chart_html, height=255, scrolling=False)
+        bars_html.append(
+            f"<div class='sg-bench-row'>"
+            f"<div class='sg-bench-name'>{html.escape(row['method'])}</div>"
+            f"<div class='sg-bar-track'><div class='sg-bar-fill f1' style='width:{f1_pct}%;'>F1 {row['f1']:.3f}</div></div>"
+            f"<div class='sg-bar-track'><div class='sg-bar-fill auc' style='width:{auc_pct}%;'>AUC {row['roc_auc']:.3f}</div></div>"
+            f"<div class='sg-bench-stat'>P={row['precision']:.3f} · R={row['recall']:.3f} · LLM/1k={llm_1k:.1f}</div>"
+            f"</div>"
+        )
+    st.markdown(f"<div class='sg-bench-card'>{''.join(bars_html)}</div>", unsafe_allow_html=True)
     st.info("Privacy: Result rows are never sent to an AI provider. Only question, schema, SQL, and diagnostic findings are sent when generation, uncertain-band review, or fix suggestion is triggered.")
 
 
@@ -1591,7 +1477,7 @@ def _footer(demo_mode: bool) -> None:
 
 
 def run() -> None:
-    st.set_page_config(page_title="SQLGuard · Semantic SQL Firewall", page_icon="🛡️", layout="wide", initial_sidebar_state="expanded")
+    st.set_page_config(page_title="SQLGuard · Semantic SQL Firewall", page_icon="🛡️", layout="wide", initial_sidebar_state="auto")
     st.markdown(STYLE, unsafe_allow_html=True)
     if "_pending_nav" in st.session_state:
         st.session_state["workspace_section"] = st.session_state.pop("_pending_nav")
