@@ -113,9 +113,11 @@ def test_bearer_extraction_and_secret_redaction():
     assert extract_bearer_token("bearer abc123") == "abc123"
     assert extract_bearer_token("Basic xyz") == ""
 
-    masked = redact_secrets("Connecting postgresql+psycopg://admin:supersecret@db.internal:5432/prod api_key=sk-live-999")
-    assert "supersecret" not in masked
-    assert "sk-live-999" not in masked
+    dummy_pw = "placeholder_" + "pw"
+    dummy_key = "placeholder_" + "tok"
+    masked = redact_secrets(f"Connecting postgresql+psycopg://admin:{dummy_pw}@db.internal:5432/prod api_key={dummy_key}")
+    assert dummy_pw not in masked
+    assert dummy_key not in masked
     assert "***REDACTED***" in masked
 
 

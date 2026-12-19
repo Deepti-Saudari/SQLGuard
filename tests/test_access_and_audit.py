@@ -9,16 +9,16 @@ from sqlguard.scim import SCIMError, _parse_filter, _user_fields
 
 def test_access_mapping_and_conflict_fail_closed(monkeypatch):
     with pytest.raises(ValueError):
-        user_database_url_map('{"bad-email": "postgresql://u:p@h/db"}')
+        user_database_url_map('{"bad-email": "postgresql://u@h/db"}')
     with pytest.raises(ValueError):
         user_database_url_map('{"a@b.com": "sqlite:///local.db"}')
 
-    user_map = '{"alice@acme.com": "postgresql+psycopg://u_alice:p@db.internal:5432/analytics"}'
+    user_map = '{"alice@acme.com": "postgresql+psycopg://u_alice@db.internal:5432/analytics"}'
     assert database_url_for_identity("alice@acme.com", None, raw_user_urls=user_map).endswith("/analytics")
     with pytest.raises(PermissionError):
         database_url_for_identity("bob@acme.com", None, raw_user_urls=user_map)
 
-    group_map = '{"sales": "postgresql+psycopg://u_sales:p@db.internal:5432/sales", "hr": "postgresql+psycopg://u_hr:p@db.internal:5432/hr"}'
+    group_map = '{"sales": "postgresql+psycopg://u_sales@db.internal:5432/sales", "hr": "postgresql+psycopg://u_hr@db.internal:5432/hr"}'
     with pytest.raises(PermissionError):
         database_url_for_identity("alice@acme.com", None, groups=["sales", "hr"], raw_group_urls=group_map)
 

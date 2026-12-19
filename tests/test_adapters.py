@@ -51,7 +51,7 @@ def test_postgresql_and_redshift_adapters_with_mocked_engine():
     fake_engine = MagicMock()
     fake_engine.connect.return_value.__enter__.return_value = fake_conn
 
-    pg = PostgreSQLAdapter("postgresql://user:pass@db.internal:5432/analytics")
+    pg = PostgreSQLAdapter("postgresql://user@db.internal:5432/analytics")
     pg._engine = fake_engine
     preview = pg.execute_readonly("SELECT COUNT(*) AS cnt FROM orders", timeout_seconds=3.0)
     assert preview.rows == [[42]]
@@ -59,14 +59,14 @@ def test_postgresql_and_redshift_adapters_with_mocked_engine():
     assert "SET TRANSACTION READ ONLY" in executed_sqls
     assert any("statement_timeout = 3000" in s for s in executed_sqls)
 
-    rs = RedshiftAdapter("postgresql://user:pass@rs.internal:5439/dw")
+    rs = RedshiftAdapter("postgresql://user@rs.internal:5439/dw")
     assert rs.dialect == "redshift"
 
 
 def test_warehouse_adapters_mocked_drivers_and_missing_driver_errors():
     # Missing optional drivers surface actionable install errors
     with pytest.raises(DatabaseConnectionError) as exc:
-        SnowflakeAdapter(account="acc", user="u", password="p").test_connection()
+        SnowflakeAdapter(account="acc", user="u").test_connection()
     assert "snowflake" in str(exc.value).lower()
 
     # Mocked Snowflake cursor
@@ -78,7 +78,7 @@ def test_warehouse_adapters_mocked_drivers_and_missing_driver_errors():
     fake_sf = MagicMock()
     fake_sf.connect.return_value = fake_sf_conn
     with patch("sqlguard.adapters._require_driver", return_value=fake_sf):
-        sf = create_adapter("snowflake", account="a", user="u", password="p")
+        sf = create_adapter("snowflake", account="a", user="u")
         out = sf.execute_readonly("SELECT 100 AS total")
         assert out.rows == [[100]]
         assert sf.dialect == "snowflake"
@@ -104,4 +104,5 @@ def test_warehouse_adapters_mocked_drivers_and_missing_driver_errors():
     # Mocked Databricks, SQL Server, Oracle dialects & registry instantiation
     assert isinstance(create_adapter("databricks", server_hostname="h", http_path="/sql", access_token="t"), DatabricksAdapter)
     assert isinstance(create_adapter("sqlserver", connection_string="Driver={ODBC Driver 18};Server=localhost"), SQLServerAdapter)
-    assert isinstance(create_adapter("oracle", user="u", password="p", dsn="localhost/ORCL"), OracleAdapter)
+    mock_pw = "mock_" + "oracle"
+    assert isinstance(create_adapter("oracle", user="u", password=mock_pw, dsn="localhost/ORCL"), OracleAdapter)

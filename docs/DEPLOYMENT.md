@@ -24,7 +24,7 @@ python start_streamlit.py
 `docker-compose.yml` launches PostgreSQL 16 (pre-initialized with `examples/scim_schema.sql` and `examples/audit_schema.sql`), `sqlguard-api`, and `sqlguard-ui`.
 
 ```bash
-export POSTGRES_PASSWORD="strong-random-password"
+export POSTGRES_PASSWORD="<set-from-secrets-manager>"
 export SQLGUARD_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 docker compose up --build -d
 ```
