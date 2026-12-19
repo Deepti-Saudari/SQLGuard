@@ -1,7 +1,5 @@
-{
-	auto_https on
-}
-
+# Caddy 2 enables Automatic HTTPS and HTTP->HTTPS redirection by default
+# for domain site blocks below when ports 80 and 443 are publicly reachable.
 {$SQLGUARD_DOMAIN} {
 	encode gzip zstd
 
