@@ -111,9 +111,10 @@ STYLE = """
 }
 
 [data-testid="stAppViewContainer"], [data-testid="stMain"], section.main { background: transparent !important; }
-[data-testid="stHeader"] { background: rgba(6, 10, 18, 0.55) !important; backdrop-filter: blur(12px); }
+[data-testid="stHeader"] { background: transparent !important; backdrop-filter: none !important; pointer-events: none; }
+[data-testid="stHeader"] button { pointer-events: auto; }
 [data-testid="stToolbar"], #MainMenu, footer { visibility: hidden; }
-.block-container { max-width: 1440px; padding: 0.9rem 2.2rem 2.6rem; position: relative; z-index: 1; }
+.block-container, [data-testid="stMainBlockContainer"] { max-width: 1440px; padding: 4.5rem 2.2rem 2.8rem !important; position: relative; z-index: 1; }
 
 [data-testid="stSidebar"] {
   background: linear-gradient(180deg, rgba(9, 14, 24, 0.96), rgba(7, 11, 19, 0.98)) !important;
@@ -154,10 +155,10 @@ p, li { color: var(--muted); }
 
 /* Topbar */
 .sg-topbar {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 0.75rem 1.15rem; margin-bottom: 1rem;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem;
+  padding: 0.85rem 1.25rem; margin-bottom: 1.25rem;
   border: 1px solid var(--glass-border); border-radius: 16px;
-  background: rgba(11, 17, 30, 0.72); backdrop-filter: blur(16px);
+  background: rgba(11, 17, 30, 0.78); backdrop-filter: blur(16px);
   animation: sgSlideUp 0.45s cubic-bezier(.16, 1, .3, 1) both;
 }
 .sg-brand { display: flex; align-items: center; gap: 0.75rem; }
@@ -223,7 +224,7 @@ div[data-testid="stTextInput"] input:focus, div[data-testid="stTextArea"] textar
 
 /* Segmented Radio Nav */
 div[data-testid="stRadio"] [role="radiogroup"] {
-  gap: 0.5rem; flex-wrap: wrap; padding: 0.35rem;
+  gap: 0.5rem; flex-wrap: wrap; padding: 0.38rem; margin: 0.25rem 0 0.65rem;
   border-radius: 14px; background: rgba(11, 17, 30, 0.72);
   border: 1px solid var(--glass-border); display: inline-flex;
 }
@@ -257,13 +258,14 @@ div[data-testid="stRadio"] [role="radiogroup"] label:has([aria-checked="true"]) 
 [data-testid="stMetricValue"] { color: #f8fafc !important; font-family: 'Plus Jakarta Sans', sans-serif !important; font-weight: 800 !important; font-size: clamp(1.05rem, 1.45vw, 1.45rem) !important; white-space: normal !important; line-height: 1.25 !important; }
 [data-testid="stExpander"] {
   border-color: var(--glass-border) !important; border-radius: 14px !important;
-  background: rgba(11, 17, 30, 0.65) !important;
+  background: rgba(11, 17, 30, 0.65) !important; margin: 0.65rem 0 0.85rem !important;
 }
+[data-testid="stForm"] { margin-top: 0.5rem; }
 
 /* Section Headers */
 .sg-section-head {
-  display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem;
-  margin: 0.5rem 0 1rem; animation: sgSlideRight 0.45s cubic-bezier(.16, 1, .3, 1) both;
+  display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 1rem;
+  margin: 0.85rem 0 1.2rem; animation: sgSlideRight 0.45s cubic-bezier(.16, 1, .3, 1) both;
 }
 .sg-section-head h2 { margin: 0; font-size: 1.42rem; color: #f8fafc; }
 .sg-section-head p { margin: 0.28rem 0 0; font-size: 0.86rem; color: var(--muted); }
@@ -482,7 +484,7 @@ div[data-testid="stRadio"] [role="radiogroup"] label:has([aria-checked="true"]) 
   .sg-bench-stat { text-align: left; }
 }
 @media (max-width: 640px) {
-  .block-container { padding: 0.7rem 0.9rem 2rem; }
+  .block-container, [data-testid="stMainBlockContainer"] { padding: 4.2rem 1rem 2rem !important; }
   .sg-hero-card { padding: 1.15rem 1.05rem; }
   .sg-radar-card { grid-template-columns: 1fr; text-align: center; }
   .sg-radar-pills { justify-content: center; }
@@ -506,7 +508,7 @@ div[data-testid="stRadio"] [role="radiogroup"] label:has([aria-checked="true"]) 
 .sg-empty p { margin: 0; font-size: 0.86rem; color: var(--muted); }
 
 .sg-login-card {
-  border: 1px solid var(--glass-border); border-radius: 22px; padding: 1.8rem 1.65rem;
+  border: 1px solid var(--glass-border); border-radius: 22px; padding: 1.85rem 1.7rem; margin-bottom: 0.85rem;
   background: linear-gradient(155deg, rgba(13, 21, 38, 0.92), rgba(8, 13, 24, 0.96));
   backdrop-filter: blur(18px); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
   animation: sgSlideLeft 0.55s cubic-bezier(.16, 1, .3, 1) both;
