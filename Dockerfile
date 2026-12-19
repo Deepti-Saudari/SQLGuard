@@ -3,8 +3,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
+COPY artifacts ./artifacts
 COPY start_api.py ./start_api.py
-RUN pip install --no-cache-dir ".[api,org]"
+RUN pip install --no-cache-dir ".[api,org,ml]"
 RUN groupadd --gid 10001 sqlguard && useradd --uid 10001 --gid 10001 --create-home sqlguard
 USER sqlguard
 EXPOSE 10000

@@ -12,5 +12,10 @@ build/
 *.egg-info/
 *.joblib
 data/
-artifacts/
+artifacts/*
+!artifacts/sqlguard.joblib
+!artifacts/benchmark_summary.json
+!artifacts/eval_results.json
 .sqlguard_runtime/
+.pytest_cache/
+tmp*/

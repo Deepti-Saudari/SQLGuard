@@ -1,0 +1,54 @@
+{
+  "dataset": "data/benchmark_features.jsonl",
+  "total_queries": 143,
+  "wrong_queries": 80,
+  "correct_queries": 63,
+  "distinct_databases": 10,
+  "uncertainty_band": [
+    0.3,
+    0.7
+  ],
+  "llm_cost_assumption_usd_per_1k": 0.45,
+  "results": [
+    {
+      "method": "Heuristic rules (>=0.40)",
+      "precision": 0.8113,
+      "recall": 0.5375,
+      "f1": 0.6466,
+      "roc_auc": 0.8771,
+      "brier_score": 0.2441,
+      "llm_calls_per_1k": 0,
+      "est_usd_per_1k": 0.0
+    },
+    {
+      "method": "Logistic Regression (held-out)",
+      "precision": 0.8718,
+      "recall": 0.85,
+      "f1": 0.8608,
+      "roc_auc": 0.9244,
+      "brier_score": 0.111,
+      "llm_calls_per_1k": 76.9,
+      "est_usd_per_1k": 0.0346
+    },
+    {
+      "method": "Random Forest (held-out)",
+      "precision": 0.8488,
+      "recall": 0.9125,
+      "f1": 0.8795,
+      "roc_auc": 0.9448,
+      "brier_score": 0.0912,
+      "llm_calls_per_1k": 167.8,
+      "est_usd_per_1k": 0.0755
+    },
+    {
+      "method": "XGBoost (held-out)",
+      "precision": 0.8452,
+      "recall": 0.8875,
+      "f1": 0.8659,
+      "roc_auc": 0.9252,
+      "brier_score": 0.1158,
+      "llm_calls_per_1k": 97.9,
+      "est_usd_per_1k": 0.0441
+    }
+  ]
+}

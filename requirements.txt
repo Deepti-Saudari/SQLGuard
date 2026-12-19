@@ -1,2 +1,2 @@
--e .[org]
+-e .[org,ml]
 streamlit[auth]>=1.50,<2

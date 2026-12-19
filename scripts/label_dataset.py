@@ -1,7 +1,8 @@
 """Create weakly labeled feature rows from generated/reference SQL pairs.
 
 Input JSONL fields: database, database_id, question, generated_sql, reference_sql.
-Labels represent execution-result mismatch, not human-verified semantic error.
+Labels represent execution-result mismatch (or generated execution failure),
+not human-verified semantic error.
 """
 import argparse
 import json
@@ -16,9 +17,11 @@ from sqlguard.core import _parse
 
 def canonical(value):
     if isinstance(value, float):
-        if math.isnan(value): return "NaN"
+        if math.isnan(value):
+            return "NaN"
         return round(value, 6)
-    if isinstance(value, bytes): return value.hex()
+    if isinstance(value, bytes):
+        return value.hex()
     return value
 
 
@@ -51,18 +54,39 @@ def main():
     parser.add_argument("output", help="JSONL output feature rows")
     args = parser.parse_args()
     count, skipped = 0, 0
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     with open(args.input, encoding="utf-8") as source, open(args.output, "w", encoding="utf-8") as output:
         for line_number, line in enumerate(source, 1):
+            if not line.strip():
+                continue
             record = json.loads(line)
             try:
-                generated = execute(record["database"], record["generated_sql"])
                 reference = execute(record["database"], record["reference_sql"])
+            except Exception as exc:
+                print(f"skip line {line_number} (reference failed): {exc}")
+                skipped += 1
+                continue
+            try:
+                generated = execute(record["database"], record["generated_sql"])
+                wrong = not equivalent(generated, reference)
+            except Exception:
+                wrong = True
+            try:
                 report = analyze(record["question"], record["generated_sql"], record["database"])
-                row = {"database_id": record["database_id"], "wrong": not equivalent(generated, reference), "features": report.features}
+                row = {
+                    "database_id": record["database_id"],
+                    "question": record["question"],
+                    "generated_sql": record["generated_sql"],
+                    "category": record.get("category", "unknown"),
+                    "wrong": wrong,
+                    "features": report.features,
+                    "heuristic_score": report.risk_score,
+                    "heuristic_flagged": bool(report.findings),
+                }
                 output.write(json.dumps(row, default=str) + "\n")
                 count += 1
             except Exception as exc:
-                print(f"skip line {line_number}: {exc}")
+                print(f"skip line {line_number} (analyze failed): {exc}")
                 skipped += 1
     print(f"Wrote {count} rows; skipped {skipped}.")
 

@@ -9,10 +9,11 @@ from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 from .access import api_identity_for_token, database_url_for_identity, group_database_url_map, user_database_url_map
+from .audit import AuditUnavailable, record_event, reset_request_context, set_actor, set_request_context
 from .core import SQLGuard
 from .scim import SCIMError, find_provisioned_user, router as scim_router
 
@@ -22,10 +23,35 @@ app.include_router(scim_router)
 
 @app.middleware("http")
 async def scim_media_type(request, call_next):
-    response = await call_next(request)
-    if request.url.path.startswith("/scim/v2/") and response.status_code != 204:
-        response.headers["content-type"] = "application/scim+json"
-    return response
+    context = set_request_context()
+    request_id = context[2]
+    try:
+        response = await call_next(request)
+        path = request.url.path
+        event_type = {
+            "/check": "api.sql_review", "/check-connection": "api.sql_review",
+            "/generate": "api.sql_generate", "/generate-connection": "api.sql_generate",
+            "/suggest": "api.sql_suggest", "/suggest-connection": "api.sql_suggest",
+        }.get(path)
+        if event_type:
+            try:
+                record_event(event_type, "success" if response.status_code < 400 else "failure",
+                             actor=getattr(request.state, "audit_actor", None),
+                             source="api", details={"http_status": response.status_code})
+            except AuditUnavailable:
+                response = JSONResponse(status_code=503, content={"detail": "Required audit storage is unavailable; the request was not completed."})
+        elif path.startswith("/scim/v2/") and path.rsplit("/", 1)[-1] not in {"ServiceProviderConfig", "Schemas", "ResourceTypes"}:
+            try:
+                record_event("scim.provision", "success" if response.status_code < 400 else "failure",
+                             actor="SCIM identity provider", source="scim", details={"resource_path": path, "http_status": response.status_code})
+            except AuditUnavailable:
+                response = JSONResponse(status_code=503, content={"detail": "Required audit storage is unavailable; the request was not completed."})
+        response.headers["X-Request-ID"] = request_id
+        if path.startswith("/scim/v2/") and response.status_code != 204:
+            response.headers["content-type"] = "application/scim+json"
+        return response
+    finally:
+        reset_request_context(context)
 
 
 @app.exception_handler(SCIMError)
@@ -84,7 +110,7 @@ def _check_inputs(question: str, sql: str) -> None:
         raise HTTPException(status_code=413, detail="Question or SQL exceeds the input size limit")
 
 
-def _authorize(authorization: str | None) -> str | None:
+def _authorize(authorization: str | None, request: Request | None = None) -> str | None:
     try:
         identity = api_identity_for_token(authorization)
         has_user_database_urls = bool(user_database_url_map())
@@ -108,6 +134,9 @@ def _authorize(authorization: str | None) -> str | None:
             raise HTTPException(status_code=503, detail="SCIM provisioning directory is unavailable") from exc
         if not profile or not profile.get("active"):
             raise HTTPException(status_code=403, detail="This account is not active in SCIM provisioning")
+    set_actor(identity)
+    if request is not None:
+        request.state.audit_actor = identity
     expected = os.getenv("SQLGUARD_API_TOKEN")
     if expected and identity is None and (not authorization or not secrets.compare_digest(authorization, f"Bearer {expected}")):
         raise HTTPException(status_code=401, detail="Missing or invalid bearer token")
@@ -147,9 +176,9 @@ def _organization_engine(url: str):
                          pool_timeout=5, connect_args={"connect_timeout": 5})
 
 
-def _analyze(question: str, sql: str, path: Path):
+def _analyze(question: str, sql: str, path: Path, *, review_uncertain: bool = False, auto_fix: bool = False):
     try:
-        return SQLGuard().check(question, sql, path)
+        return SQLGuard().check(question, sql, path, review_uncertain=review_uncertain, auto_fix=auto_fix)
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -160,9 +189,17 @@ def health():
 
 
 @app.post("/check")
-def check(question: str = Form(...), sql: str = Form(...), database: UploadFile = File(...), authorization: str | None = Header(default=None)):
+def check(
+    request: Request,
+    question: str = Form(...),
+    sql: str = Form(...),
+    database: UploadFile = File(...),
+    review_uncertain: bool = Form(default=False),
+    auto_fix: bool = Form(default=False),
+    authorization: str | None = Header(default=None),
+):
     """Check a submitted SQLite database without accepting arbitrary server paths."""
-    _authorize(authorization)
+    _authorize(authorization, request)
     _check_inputs(question, sql)
     payload = database.file.read(MAX_DATABASE_BYTES + 1)
     if len(payload) > MAX_DATABASE_BYTES:
@@ -170,18 +207,31 @@ def check(question: str = Form(...), sql: str = Form(...), database: UploadFile 
     if not payload.startswith(b"SQLite format 3\x00"):
         raise HTTPException(status_code=415, detail="Uploaded file is not a SQLite database")
     with _uploaded_database(payload) as path:
-        report = _analyze(question, sql, path)
+        report = _analyze(question, sql, path, review_uncertain=review_uncertain, auto_fix=auto_fix)
         return report.to_dict()
 
 
 @app.post("/check-connection")
-def check_connection(question: str = Form(...), sql: str = Form(...), authorization: str | None = Header(default=None)):
+def check_connection(
+    request: Request,
+    question: str = Form(...),
+    sql: str = Form(...),
+    review_uncertain: bool = Form(default=False),
+    auto_fix: bool = Form(default=False),
+    authorization: str | None = Header(default=None),
+):
     """Check SQL against the centrally configured, read-only PostgreSQL source."""
-    identity = _authorize(authorization)
+    identity = _authorize(authorization, request)
     _check_inputs(question, sql)
     url = os.getenv("SQLGUARD_DATABASE_URL")
     try:
-        return SQLGuard().check(question, sql, _organization_target(url, identity)).to_dict()
+        return SQLGuard().check(
+            question,
+            sql,
+            _organization_target(url, identity),
+            review_uncertain=review_uncertain,
+            auto_fix=auto_fix,
+        ).to_dict()
     except HTTPException:
         raise
     except ValueError as exc:
@@ -192,9 +242,9 @@ def check_connection(question: str = Form(...), sql: str = Form(...), authorizat
 
 
 @app.post("/generate-connection")
-def generate_connection(question: str = Form(...), authorization: str | None = Header(default=None)):
+def generate_connection(request: Request, question: str = Form(...), authorization: str | None = Header(default=None)):
     """Generate SQL against the configured PostgreSQL schema."""
-    identity = _authorize(authorization)
+    identity = _authorize(authorization, request)
     _check_inputs(question, "SELECT 1")
     url = os.getenv("SQLGUARD_DATABASE_URL")
     try:
@@ -207,9 +257,9 @@ def generate_connection(question: str = Form(...), authorization: str | None = H
 
 
 @app.post("/suggest-connection")
-def suggest_connection(question: str = Form(...), sql: str = Form(...), authorization: str | None = Header(default=None)):
+def suggest_connection(request: Request, question: str = Form(...), sql: str = Form(...), authorization: str | None = Header(default=None)):
     """Suggest a candidate edit against the configured PostgreSQL schema."""
-    identity = _authorize(authorization)
+    identity = _authorize(authorization, request)
     _check_inputs(question, sql)
     url = os.getenv("SQLGUARD_DATABASE_URL")
     try:
@@ -227,9 +277,9 @@ def suggest_connection(question: str = Form(...), sql: str = Form(...), authoriz
 
 
 @app.post("/generate")
-def generate(question: str = Form(...), database: UploadFile = File(...), authorization: str | None = Header(default=None)):
+def generate(request: Request, question: str = Form(...), database: UploadFile = File(...), authorization: str | None = Header(default=None)):
     """Generate a schema-grounded SELECT query with a configured LLM provider."""
-    _authorize(authorization)
+    _authorize(authorization, request)
     _check_inputs(question, "SELECT 1")
     payload = database.file.read(MAX_DATABASE_BYTES + 1)
     if len(payload) > MAX_DATABASE_BYTES:
@@ -245,9 +295,9 @@ def generate(question: str = Form(...), database: UploadFile = File(...), author
 
 
 @app.post("/suggest")
-def suggest(question: str = Form(...), sql: str = Form(...), database: UploadFile = File(...), authorization: str | None = Header(default=None)):
+def suggest(request: Request, question: str = Form(...), sql: str = Form(...), database: UploadFile = File(...), authorization: str | None = Header(default=None)):
     """Return a proposed SQL edit only when an OpenAI-compatible API key is configured."""
-    _authorize(authorization)
+    _authorize(authorization, request)
     _check_inputs(question, sql)
     payload = database.file.read(MAX_DATABASE_BYTES + 1)
     if len(payload) > MAX_DATABASE_BYTES:

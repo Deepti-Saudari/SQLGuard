@@ -1,8 +1,29 @@
 # SQLGuard
 
-SQLGuard is an end-user application for reviewing SQL against SQLite demo/uploads or an organization-configured PostgreSQL source. It parses SQL, executes it in read-only mode, checks question-to-query signals, and returns an explainable risk report with bounded result previews. With an OpenAI-compatible key, users can generate a query from a question or ask for a cautious candidate fix; candidate SQL is parsed and executed before it is shown beside the original result.
+SQLGuard checks AI-generated SQL against a plain-English question and flags queries that run without syntax errors yet return the wrong answer. It parses queries with `sqlglot`, executes them safely in read-only mode with a timeout, extracts structural, semantic, and execution signals, scores risk with a trained classifier (`artifacts/sqlguard.joblib`), optionally routes only uncertain scores (`0.30–0.70`) to an LLM, and presents a verdict report with side-by-side result previews in FastAPI and Streamlit.
 
-**A candidate rewrite is not proof of correctness.** SQLGuard does not claim benchmark accuracy, and the default risk score is a transparent heuristic, not a calibrated probability. A successful query can still answer the wrong question.
+**A candidate rewrite is not proof of correctness.** Benchmark metrics below are measured on our reproducible 10-database corpus (`scripts/build_benchmark.py`), not on full Spider/BIRD splits, and successful execution never guarantees semantic correctness.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Q[Plain-English Question + Schema] --> S{SQL provided?}
+    S -- No --> GEN[LLM SQL Generator]
+    S -- Yes --> P[sqlglot AST Parser]
+    GEN --> P
+    P --> E[Read-Only Execution + Preview]
+    P --> R[Question-vs-Query Semantic Rules]
+    E --> F[50-Feature Vector]
+    R --> F
+    F --> C[Trained XGBoost Classifier]
+    C -->|p < 0.30 or p > 0.70| V[Verdict + Suspect Clause + Explanation]
+    C -->|0.30 <= p <= 0.70| L[Selective LLM Review]
+    L --> V
+    V -->|Flagged| FIX[Candidate Fix + Side-by-Side Previews]
+    V --> API[FastAPI / Streamlit UI / CLI]
+    FIX --> API
+```
 
 ## Run locally
 
@@ -74,15 +95,21 @@ To configure it:
 
 Use the Render Blueprint's generated `SQLGUARD_SCIM_TOKEN` as the identity provider connector's secret and set `SQLGUARD_SCIM_BASE_URL` to the deployed API origin. Render also needs the SCIM writer and reader database URLs and any team group URL mapping. Streamlit's `[auth]` OIDC setup is still required; SCIM provisions accounts but does not perform interactive sign-in.
 
+### Durable security audit log
+
+SQLGuard can record identity access decisions, database connection checks, SQL review/generation/suggestion actions, API review request outcomes, and SCIM provisioning changes in PostgreSQL. Records include the actor, UTC time, request/event IDs, action, outcome, data source, and limited diagnostic metadata. For query actions, only a SHA-256 fingerprint is stored; SQL text, natural-language questions, schema, and result rows are excluded. The service credential is INSERT-only, and the example grants a separate SELECT-only role for auditors. Create the roles out of band and run [examples/audit_schema.sql](examples/audit_schema.sql) once as a database administrator.
+
+Set `SQLGUARD_AUDIT_DATABASE_URL` on both the UI and API services. Set `SQLGUARD_AUDIT_REQUIRED=true` to block SQL review responses and sign-in when an audit event cannot be durably recorded; the Render Blueprint enables this by default. Without required mode, missing audit configuration disables persistence and write failures are logged without blocking actions. Keep the audit database access restricted, back it up, and define your organization's retention and export policies. SQLGuard does not include a built-in audit-log viewer or automatic retention/deletion job.
+
 When per-user database URLs are enabled for the optional API, the shared `SQLGUARD_API_TOKEN` is not accepted as a user identity. Configure `SQLGUARD_API_USER_TOKENS` as a secret JSON object mapping each email to its own random bearer token of at least 32 characters. The API validates that token, resolves the same per-user URL map, and connects with that user's/team's PostgreSQL login. Do not expose the API with only a shared token when per-user permissions are required.
 
 The PostgreSQL URLs are used by both the Streamlit app and the optional API service. Configure the per-user URL map in the secrets manager for each service. For a public API using one shared database login, set `SQLGUARD_API_TOKEN`; when per-user database URLs are enforced, configure `SQLGUARD_API_USER_TOKENS` instead, as described above. `/check-connection`, `/generate-connection`, and `/suggest-connection` use the configured per-user PostgreSQL connection; `/check`, `/generate`, and `/suggest` remain available for uploaded SQLite databases.
 
 For container deployments, use `Dockerfile.streamlit` for the UI and `Dockerfile` for the API. Both start scripts bind to the hosting platform's `PORT` (defaulting to 8501 for the UI and 8000 for the API locally). The Streamlit entry point can read a runtime-mounted secret file from `/etc/secrets/streamlit_secrets.toml` (or set `SQLGUARD_STREAMLIT_SECRETS_FILE` to another path); it copies that file into Streamlit's runtime config directory. Never bake credentials into the image. `requirements.txt` includes Streamlit's OIDC support and the PostgreSQL driver.
 
-The Render Blueprint defines both the UI and API services. During setup, provide the per-user PostgreSQL URL JSON map, allowed email domain, LLM key, SCIM reader/writer PostgreSQL URLs, SCIM base URL, group URL map (if used), and API per-user token map. Copy the generated `SQLGUARD_SCIM_TOKEN` into the identity provider's SCIM connector. After creating the UI service, add a Render **secret file** named `streamlit_secrets.toml` with the `[auth]` section from the example, using the real OIDC client values and deployed UI redirect URL. Render exposes Docker secret files at `/etc/secrets/<filename>` at runtime. The identity provider and PostgreSQL server must permit network access from the deployed services. Free Render instances can sleep; use an always-on plan for routine organization use.
+The Render Blueprint defines both the UI and API services. During setup, provide the per-user PostgreSQL URL JSON map, allowed email domain, LLM key, SCIM reader/writer PostgreSQL URLs, audit writer PostgreSQL URL, SCIM base URL, group URL map (if used), and API per-user token map. Copy the generated `SQLGUARD_SCIM_TOKEN` into the identity provider's SCIM connector. After creating the UI service, add a Render **secret file** named `streamlit_secrets.toml` with the `[auth]` section from the example, using the real OIDC client values and deployed UI redirect URL. Render exposes Docker secret files at `/etc/secrets/<filename>` at runtime. The identity provider and PostgreSQL server must permit network access from the deployed services. Free Render instances can sleep; use an always-on plan for routine organization use.
 
-This repository provides the integration points, but a live organization deployment still needs your IdP application, managed PostgreSQL instance, hosting account, network allow-list/TLS setup, database roles, and real secrets. SCIM can provision user/group records, while administrators remain responsible for mapping groups to database logins and authoring database grants/policies. SQLGuard still does not include durable audit logs, built-in monitoring, quotas, or retention administration. Treat it as an internally deployed review tool after your administrator completes the controls required by your organization.
+This repository provides the integration points, but a live organization deployment still needs your IdP application, managed PostgreSQL instance, hosting account, network allow-list/TLS setup, database roles, and real secrets. SCIM can provision user/group records, while administrators remain responsible for mapping groups to database logins and authoring database grants/policies. Durable audit event writing is implemented, but SQLGuard still does not include built-in monitoring, quotas, or retention administration. Treat it as an internally deployed review tool after your administrator completes the controls required by your organization.
 
 ## Deploy the local/demo app
 
@@ -134,19 +161,33 @@ print(report.verdict, report.risk_score, report.explanation)
 sqlguard --db shop.db --question "Top 5 customers" --sql "SELECT name FROM customers ORDER BY name"
 ```
 
-## Detection and model training
+## Detection, model training, and benchmark results
 
-Current static signals include a missing or mismatched year condition, a missing filter for a recognized country named in the question when the schema has a location column, requested per-item breakdown without `GROUP BY`, requested top N without `LIMIT`, possible joined-row counting, parse/runtime errors, result preview null counts, duplicate preview rows, and empty results. These are review cues and can produce false positives or miss subtle errors. The default score is a heuristic, not a probability; its user-facing verdict avoids saying a query is correct when no rule fires. Single-value query results are highlighted above the preview table so aggregate output is easy to read.
+SQLGuard parses each query into tables, joins, filters, aggregates (`COUNT(*)`, `COUNT(DISTINCT ...)`, `AVG`, `SUM`, `MIN`, `MAX`), `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`, `DISTINCT`, and CTEs/subqueries, then checks semantic alignment against the natural-language question (omitted location/status/time/threshold filters, year mismatch, join row multiplication, unaggregated `SELECT` without `GROUP BY`, missing/inverted `ORDER BY`, missing/mismatched `LIMIT`, aggregate mismatches, and execution signals). These signals feed a 50-feature vector scored by a trained classifier (`artifacts/sqlguard.joblib`, XGBoost by default) with selective LLM routing (`review_uncertain=True`) when the probability lies in the `[0.30, 0.70]` uncertainty band.
 
-To create weak labels, prepare JSONL rows with `database`, `database_id`, `question`, `generated_sql`, and `reference_sql`, then run:
+To reproduce the 10-database benchmark dataset, feature labeling, model training, and held-out evaluation:
 
 ```bash
-pip install -e ".[ml]"
-python scripts/label_dataset.py examples/pairs.jsonl data/features.jsonl
-python scripts/train_classifier.py data/features.jsonl --model-out artifacts/sqlguard.joblib
+pip install -e ".[api,org,ml,dev]"
+python scripts/build_benchmark.py
+python scripts/label_dataset.py data/benchmark_pairs.jsonl data/benchmark_features.jsonl
+python scripts/train_classifier.py data/benchmark_features.jsonl --model-type xgboost --model-out artifacts/sqlguard.joblib
+python scripts/evaluate_benchmark.py data/benchmark_features.jsonl
+pytest -v
 ```
 
-The labeler compares generated and reference execution results; this is a proxy label, not human-verified correctness. Inspect licensing and provenance before downloading or redistributing Spider/BIRD data. The trainer requires examples from at least three distinct databases and holds out database IDs during evaluation. To use the artifact, set `SQLGUARD_MODEL_PATH=artifacts/sqlguard.joblib` in the service environment. Report F1, precision, recall, calibration, and split details from real, reproducible runs; this repository has no benchmark scores or bundled model weights.
+### Held-out benchmark results (`GroupKFold` across 10 databases, 143 queries: 80 wrong, 63 correct)
+
+Every evaluated query is scored strictly out-of-fold on a database unseen during training:
+
+| Method | Precision | Recall | F1 | ROC-AUC | Brier Score | LLM Calls / 1k Queries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Heuristic rules (`>= 0.40`) | 0.811 | 0.537 | 0.647 | 0.877 | 0.244 | 0.0 |
+| Logistic Regression (held-out) | 0.872 | 0.850 | 0.861 | 0.924 | 0.111 | 76.9 (92.3% saved) |
+| Random Forest (held-out) | 0.849 | 0.912 | 0.879 | 0.945 | 0.091 | 167.8 (83.2% saved) |
+| **XGBoost (held-out, bundled)** | **0.845** | **0.887** | **0.866** | **0.925** | **0.116** | **97.9 (90.2% saved)** |
+
+The labeler compares generated and reference execution results (and marks runtime failures in generated SQL as wrong); this is a proxy label, not human-verified correctness. You can pass any Spider/BIRD-formatted JSONL (`database`, `database_id`, `question`, `generated_sql`, `reference_sql`) directly into `scripts/label_dataset.py` and `scripts/train_classifier.py`. Inspect licensing and provenance before downloading or redistributing Spider/BIRD data. To override the bundled model, set `SQLGUARD_MODEL_PATH=/path/to/model.joblib` (or `SQLGUARD_MODEL_PATH=none` for heuristic-only mode).
 
 ## Research basis
 
