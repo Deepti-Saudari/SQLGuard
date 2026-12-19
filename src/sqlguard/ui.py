@@ -252,8 +252,8 @@ div[data-testid="stRadio"] [role="radiogroup"] label:has([aria-checked="true"]) 
   transform: translateY(-3px); border-color: var(--glass-border-hi);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28);
 }
-[data-testid="stMetricLabel"] { color: #94a3b8 !important; font-size: 0.74rem !important; font-weight: 600 !important; text-transform: uppercase; letter-spacing: 0.06em; }
-[data-testid="stMetricValue"] { color: #f8fafc !important; font-family: 'Plus Jakarta Sans', sans-serif !important; font-weight: 800 !important; }
+[data-testid="stMetricLabel"] { color: #94a3b8 !important; font-size: 0.72rem !important; font-weight: 600 !important; text-transform: uppercase; letter-spacing: 0.05em; }
+[data-testid="stMetricValue"] { color: #f8fafc !important; font-family: 'Plus Jakarta Sans', sans-serif !important; font-weight: 800 !important; font-size: clamp(1.05rem, 1.45vw, 1.45rem) !important; white-space: normal !important; line-height: 1.25 !important; }
 [data-testid="stExpander"] {
   border-color: var(--glass-border) !important; border-radius: 14px !important;
   background: rgba(11, 17, 30, 0.65) !important;
@@ -670,7 +670,7 @@ def _hero_widget(mode_label: str, model_label: str) -> None:
     </body>
     </html>
     """
-    components.html(widget_html, height=325, scrolling=False)
+    components.html(widget_html, height=345, scrolling=False)
 
 
 def _verdict_radar_widget(report) -> None:
@@ -688,7 +688,7 @@ def _verdict_radar_widget(report) -> None:
         accent, status_label, band_note = "#10b981", "LOW RISK (< 0.30)", "Cleared locally on fast-path ($0 LLM review needed)"
 
     clause = html.escape(report.suspect_clause or "NONE")
-    score_type = html.escape(report.score_type.title())
+    short_score_type = "ML PROB" if "trained" in report.score_type.lower() else "HEURISTIC"
     safe_band_note = html.escape(band_note)
     circumference = 251.2  # 2 * pi * 40
     target_offset = circumference * (1.0 - score)
@@ -704,10 +704,10 @@ def _verdict_radar_widget(report) -> None:
         display: grid; grid-template-columns: 150px 1fr; gap: 18px; align-items: center;
         border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 16px;
         background: linear-gradient(135deg, rgba(11, 17, 30, 0.92), rgba(15, 24, 42, 0.88));
-        padding: 14px 18px;
+        padding: 16px 20px;
       }}
-      .gauge-wrap {{ position: relative; width: 132px; height: 112px; margin: 0 auto; display: flex; align-items: center; justify-content: center; }}
-      svg {{ width: 116px; height: 116px; transform: rotate(-90deg); }}
+      .gauge-wrap {{ position: relative; width: 136px; height: 136px; margin: 0 auto; display: flex; align-items: center; justify-content: center; }}
+      svg {{ width: 128px; height: 128px; transform: rotate(-90deg); }}
       .track {{ fill: none; stroke: rgba(148, 163, 184, 0.16); stroke-width: 10; }}
       .arc {{
         fill: none; stroke: {accent}; stroke-width: 10; stroke-linecap: round;
@@ -716,9 +716,9 @@ def _verdict_radar_widget(report) -> None:
       }}
       .gauge-val {{
         position: absolute; text-align: center;
-        font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 800; font-size: 24px; color: #f8fafc;
+        font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 800; font-size: 24px; color: #f8fafc; line-height: 1.1;
       }}
-      .gauge-sub {{ font-size: 10px; color: #94a3b8; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }}
+      .gauge-sub {{ font-size: 9.5px; color: #94a3b8; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; margin-top: 2px; }}
       .top-row {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }}
       .pill {{
         font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700;
@@ -754,7 +754,7 @@ def _verdict_radar_widget(report) -> None:
             <circle class="track" cx="50" cy="50" r="40"/>
             <circle class="arc" id="arc" cx="50" cy="50" r="40"/>
           </svg>
-          <div class="gauge-val">{score:.2f}<div class="gauge-sub">{score_type}</div></div>
+          <div class="gauge-val">{score:.2f}<div class="gauge-sub">{short_score_type}</div></div>
         </div>
         <div>
           <div class="top-row">
@@ -781,7 +781,7 @@ def _verdict_radar_widget(report) -> None:
       </script>
     </body></html>
     """
-    components.html(widget, height=150, scrolling=False)
+    components.html(widget, height=185, scrolling=False)
 
 
 def _highlight_sql_html(sql: str, suspect_clause: str | None) -> str:
