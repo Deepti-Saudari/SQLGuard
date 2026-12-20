@@ -1,218 +1,228 @@
 # SQLGuard
 
-SQLGuard checks AI-generated SQL against a plain-English question and flags queries that run without syntax errors yet return the wrong answer. It parses queries with `sqlglot`, executes them safely in read-only mode with a timeout, extracts structural, semantic, and execution signals, scores risk with a trained classifier (`artifacts/sqlguard.joblib`), optionally routes only uncertain scores (`0.30–0.70`) to an LLM, and presents a verdict report with side-by-side result previews in FastAPI and Streamlit.
+**Catch unsafe, structurally broken, or semantically wrong AI-generated SQL before it reaches your database or business reports.**
 
-**A candidate rewrite is not proof of correctness.** Benchmark metrics below are measured on our reproducible 10-database corpus (`scripts/build_benchmark.py`), not on full Spider/BIRD splits, and successful execution never guarantees semantic correctness.
+- **What it does:** A layered Text-to-SQL validation and governance system (`sqlglot` AST security guardrails, schema/alignment checks, read-only execution sandboxing, calibrated ML risk scoring, and policy-gated LLM review).
+- **Why it exists:** Database engines reject syntax errors immediately—but silently execute AI-written `SELECT` queries that miss filters, multiply rows via `COUNT(*)`, or hide mutating CTEs.
+- **What makes it practical:** Combines deterministic security/semantic checks, CPU-timed read-only execution, and `[0.30, 0.70]` selective LLM escalation with RBAC, workspace isolation, FastAPI `/api/v1`, Python SDK, CLI, and Streamlit UI.
 
-## Architecture
+> **Scope & Honesty Notice:** SQLGuard is a modular systems-engineering prototype and single-host deployable firewall—not a replacement for human review or a reproduction of published neural/weak-supervision models. Executing checks does not prove semantic correctness, and synthetic benchmark results (`161` queries across `12` small SQLite fixtures) do not establish real-world production generalization.
+
+---
+
+## Why Validate AI-Generated SQL Before Execution?
+
+When an LLM translates a natural-language question into SQL, database engines catch syntax errors immediately—but **silently execute** queries with subtle semantic mistakes (an omitted year/country/status filter, `COUNT(*)` join row multiplication instead of `COUNT(DISTINCT ...)`, missing `GROUP BY` or `LIMIT`, or inverted sorting) or unsafe embedded commands (mutating CTEs like `WITH d AS (DELETE ... RETURNING *)`, filesystem functions, or catalog reads). SQLGuard provides layered static, schema, semantic, execution, ML, and policy-gated LLM checks before results reach business reports.
+
+---
+
+## Architecture & Execution Pipeline
+
+Every validation request flows through the following implemented stages (`src/sqlguard/`):
 
 ```mermaid
 flowchart LR
-    Q[Plain-English Question + Schema] --> S{SQL provided?}
-    S -- No --> GEN[LLM SQL Generator]
-    S -- Yes --> P[sqlglot AST Parser]
-    GEN --> P
-    P --> E[Read-Only Execution + Preview]
-    P --> R[Question-vs-Query Semantic Rules]
-    E --> F[50-Feature Vector]
-    R --> F
-    F --> C[Trained XGBoost Classifier]
-    C -->|p < 0.30 or p > 0.70| V[Verdict + Suspect Clause + Explanation]
-    C -->|0.30 <= p <= 0.70| L[Selective LLM Review]
-    L --> V
-    V -->|Flagged| FIX[Candidate Fix + Side-by-Side Previews]
-    V --> API[FastAPI / Streamlit UI / CLI]
-    FIX --> API
+    IN["1. SQL + Question + Schema"] --> PARSE["2. sqlglot AST Parser (parser.py)"]
+    PARSE --> SEC["3. Recursive AST Security & Complexity Guard (security.py)"]
+    SEC --> SCHEMA["4. Schema-Aware DDL Checks (schema.py)"]
+    SEC --> HEUR["5. NL-vs-SQL Alignment Heuristics (core.py)"]
+    SEC --> EXEC["6. Read-Only Execution Sandbox (adapters.py / core.py)"]
+    SCHEMA --> VEC["54-Feature Vector (core._features)"]
+    HEUR --> VEC
+    EXEC --> VEC
+    VEC --> ML["7. Calibrated ML Scorer (sqlguard.joblib)"]
+    ML -->|p in 0.30..0.70 and policy allows| LLM["8. Conditional LLM Review (llm.py)"]
+    ML -->|Outside band or LLM disabled| GOV["10. Policy Engine, RBAC & Audit (governance.py)"]
+    LLM --> FIX["9. Candidate Fix + Re-Validation (propose_fix)"]
+    FIX --> GOV
 ```
 
-## Run locally
+1. **SQL Input:** Accepts a query, natural-language question, and target database/DDL via Python SDK, CLI, REST API (`/api/v1/validate` or `/check`), agent middleware, or Streamlit UI.
+2. **SQL Parsing & AST Analysis (`src/sqlguard/parser.py`):** `parse_single_select` parses one `SELECT`/CTE/set-operation query with `sqlglot` across 9 SQL dialects and extracts structural metadata (`tables`, `aliases`, `join_count`, `cartesian_joins`, `aggregates`, `group_by`, `order_by`, `limit`, `ast_depth`, `window_functions`).
+3. **Security & Complexity Validation (`src/sqlguard/security.py`):** `inspect_ast_security` walks the AST recursively to block embedded DML/DDL/commands inside CTEs/subqueries, 21 dangerous functions (`pg_sleep`, `pg_read_file`, `load_extension`, `randomblob`, etc.), system catalog tables, and excessive AST depth/joins/subqueries/projections.
+4. **Schema-Aware Checks (`src/sqlguard/schema.py`):** `validate_against_schema` flags unknown tables, unknown columns, and ambiguous unqualified columns across joins using parsed `CREATE TABLE` DDL.
+5. **Question-vs-SQL Alignment Heuristics (`src/sqlguard/core.py`):** `_question_findings` applies 16 deterministic checks (omitted country/status/time/threshold filters, year mismatch, `COUNT(*)` join multiplication, missing `GROUP BY`/unaggregated columns, missing/mismatched `LIMIT`, inverted `ORDER BY`, `AVG` mismatch, missing `DISTINCT`, Cartesian joins, and `HAVING` without `GROUP BY`).
+6. **Read-Only Execution Sandbox (`src/sqlguard/core.py`, `src/sqlguard/adapters.py`):** Executes SQLite queries with `?mode=ro`, `PRAGMA query_only = ON`, progress-handler timeout, and bounded row previews; records execution errors, empty results, null ratios, duplicate rows, and elapsed time.
+7. **ML-Based Risk Scoring (`src/sqlguard/core.py`, `artifacts/sqlguard.joblib`):** Extracts a **54-feature vector** (`14` rule-engine outputs, `18` AST structural metrics, `11` execution preview signals, `11` NL/schema cues) and scores probability via the bundled calibrated XGBoost artifact (`2.0.0-xgboost-8fe5adc4`), or falls back to `0.08 + severity_weights` in static/heuristic mode.
+8. **Conditional LLM Review (`src/sqlguard/core.py`, `src/sqlguard/llm.py`):** When `review_uncertain=True` (or `validation_mode="llm"`), `risk_score` falls inside `[0.30, 0.70]`, an API key is configured, and **both** server (`SQLGUARD_ALLOW_EXTERNAL_LLM`) and workspace (`QueryPolicy.allow_external_llm`) policies permit egress, calls OpenAI, Anthropic, or Google Gemini with strict Pydantic output validation (`LLMReviewPayload`). Query result rows are never transmitted.
+9. **Candidate Correction & Re-Validation (`SQLGuard.propose_fix`):** Optionally requests one conservative `SELECT` fix (instructing the LLM to return the original SQL unchanged if already correct) and re-runs the full `self.check()` pipeline before showing side-by-side results for human review.
+10. **Governance, Auth & Audit (`src/sqlguard/governance.py`, `api_v1.py`, `ui.py`):** Enforces workspace `QueryPolicy` (`block_select_star`, `restricted_tables`, `restricted_columns`, complexity/timeout limits), RBAC (`admin`, `analyst`, `auditor`, `viewer`), salted `PBKDF2-HMAC-SHA256` local accounts with one-time `SQLGUARD_ADMIN_BOOTSTRAP_TOKEN`, hashed API keys (`sg_live_*`), shared SQLite rate limiting, and audit logs.
 
-Python 3.11 or newer is required.
+---
 
+## Features: Implementation vs. Verification Status
+
+| Capability | Implementation (`src/sqlguard/`) | Verification Status |
+| --- | --- | --- |
+| **SQL Dialects & AST Guard** | `parser.py`, `security.py` (9 `sqlglot` dialects: `sqlite`, `postgres`, `snowflake`, `bigquery`, `redshift`, `databricks`, `tsql`, `oracle`) | AST parsing & recursive security payloads **verified in tests** (`test_security.py`). Dialect-specific edge cases (e.g., T-SQL `TOP N`, Snowflake `QUALIFY`) are not benchmarked across live engines. |
+| **SQLite Read-Only Sandbox** | `core.py` (`_execute`), `adapters.py` (`SQLiteAdapter`) | **Live verified** (`?mode=ro`, `PRAGMA query_only = ON`, progress-handler CPU timeout, write rejection). |
+| **PostgreSQL & Cloud Warehouses** | `adapters.py` (`PostgreSQLAdapter`, `Snowflake`, `BigQuery`, `Redshift`, `Databricks`, `SQLServer`, `Oracle`) | **Implemented; mock-tested only** in `tests/test_adapters.py` (no live warehouse or live Postgres container tests executed in CI). |
+| **Schema & Semantic Heuristics** | `schema.py`, `core.py` (`_question_findings`, 16 deterministic checks) | **Verified in unit & UI tests** (`test_core.py`, `test_security.py`); regex rules rely on English phrasing & hardcoded vocabularies (`30` countries, `8` statuses). |
+| **ML Risk Scoring** | `core.py`, `scripts/train_classifier.py`, `artifacts/sqlguard.joblib` (54 features, sigmoid-calibrated XGBoost) | **Artifact loading & synthetic CV verified** (`test_ml_pipeline.py`); real-world generalization is **unverified**. |
+| **LLM Verification & Rewriting** | `llm.py` (`OpenAI`, `Anthropic`, `Gemini`), `core.py` (`review_query`, `propose_fix`, `generate_sql`) | **Mock-verified only** (`test_llm_providers.py`, `test_core.py`); live external API calls & post-fix accuracy gain are **unmeasured**. |
+| **REST API, CLI, SDK & Agent Wrappers** | `api.py`, `api_v1.py`, `cli.py`, `__init__.py`, `integrations.py` (LangChain, LangGraph, LlamaIndex, FastAPI) | **Verified via `TestClient` & live local HTTP checks** (`test_api.py`, `test_api_v1_and_integrations.py`). |
+| **Auth, RBAC, Tenancy & UI** | `governance.py`, `auth.py`, `scim.py`, `audit.py`, `ui.py` (5-tab Streamlit console) | **Verified via pytest (`52 passed`) & live Streamlit browser checks**; multi-container Docker/Caddy TLS deployment is **unverified locally** (`docker` absent on dev host). |
+
+---
+
+## Technology Stack
+
+| Layer | Technologies (`pyproject.toml` — package `sqlguard-ai`) |
+| --- | --- |
+| **SQL Parsing & Security** | Python `3.11+`, `sqlglot>=25.0`, `pydantic>=2.6` |
+| **Execution & Connectors** | `sqlite3` (stdlib `?mode=ro` + timeout), `SQLAlchemy>=2.0`, `psycopg[binary]>=3.2`; optional drivers for Snowflake, BigQuery, Databricks, SQL Server, Oracle |
+| **ML Risk Scoring** | `pandas>=2.0`, `scikit-learn>=1.4`, `xgboost>=2.0`, `joblib>=1.3` |
+| **LLM Providers** | Stdlib `urllib.request` client for OpenAI, Anthropic, and Google Gemini (no extra provider SDK required) |
+| **API, UI & Testing** | `fastapi>=0.110`, `uvicorn[standard]>=0.27`, `streamlit[auth]>=1.50,<2`, `pytest>=8.0`, `httpx>=0.27` |
+
+---
+
+## Research Foundations
+
+SQLGuard was inspired by three published Text-to-SQL error-detection and refinement papers, but **does not directly reproduce their model architectures or experimental results**:
+
+1. **SQLens** — *SQLens: An End-to-End Framework for Error Detection and Correction in Text-to-SQL* (Yue Gong, Chuan Lei, Xiao Qin, Kapil Vaidya, Balakrishnan Murali Narayanaswamy, Tim Kraska; NeurIPS 2025 / [arXiv:2506.04494v1](https://arxiv.org/html/2506.04494v1)).
+   - *Inspiration:* Clause-level AST inspection, combining DB signals with LLM review, and guarding rewrites before replacing original SQL.
+   - *Difference:* SQLGuard does **not** implement SQLens's Snorkel-style generative `LabelModel` for weak supervision or its multi-iteration sequential error selector/fixer.
+2. **ErrorLLM** — *ErrorLLM: Modeling SQL Errors for Text-to-SQL Refinement* (Zijin Hong et al.; 32nd ACM SIGKDD / [arXiv:2603.03742v2](https://arxiv.org/html/2603.03742v2)).
+   - *Inspiration:* Combining surface/execution detectors with explicit error categorization and preventing rewrites from corrupting already-correct SQL.
+   - *Difference:* SQLGuard uses zero-shot structured API prompts (`LLMFixPayload`) rather than fine-tuning an LLM with a dedicated learned error-token vocabulary.
+3. **Chen et al. (EMNLP 2023)** — *Error Detection for Text-to-SQL Semantic Parsing* (Shijie Chen, Ziru Chen, Huan Sun, Yu Su; Findings of EMNLP 2023 / [2023.findings-emnlp.785](https://aclanthology.org/2023.findings-emnlp.785/)).
+   - *Inspiration:* Parser-independent post-hoc validation across arbitrary SQL generators and cross-database validation splits.
+   - *Difference:* Chen et al. encode SQL and merged Stanza dependency/constituency parse trees using **CodeBERT + Graph Attention Networks (GATs)** for error detection and candidate re-ranking. SQLGuard does **not** implement CodeBERT, Stanza, GATs, or N-best parse re-ranking; it uses tabular features and XGBoost/LogReg instead.
+
+See [RESEARCH_IMPLEMENTATION_AUDIT.md](docs/audits/RESEARCH_IMPLEMENTATION_AUDIT.md) and [SQLGUARD_FINAL_RESEARCH_POSITIONING.md](docs/audits/SQLGUARD_FINAL_RESEARCH_POSITIONING.md) for the complete module-by-module comparison.
+
+---
+
+## Experimental Evaluation (Synthetic Benchmark & Integrity Audit)
+
+All benchmark figures below come from **synthetic experimental evaluation** on **`161` queries across `12` hand-authored SQLite databases** (`data/benchmark_pairs.jsonl`). **Do not treat these scores as real-world enterprise accuracy.**
+
+### 1. Original vs. Corrected Benchmark (`GroupKFold` by `database_id`, `n=161`)
+Auditing `scripts/label_dataset.py` revealed **11 semantically wrong queries** (`10` omitted `WHERE` filters, `1` `SUM(pages)` vs `AVG(pages)` on a 1-book-per-genre fixture) that were mislabeled `wrong=False` due to coincidental execution equality on tiny tables (`data/benchmark_pairs_corrected.jsonl`). Additionally, `scripts/evaluate_benchmark.py` previously evaluated static rules at `heuristic_score >= 0.40`, whereas `analyze()` actually flags `any finding` (`>= 0.16`).
+
+| Evaluation Setup | Static Rules (`>=0.40`) F1 | Static Rules (`any-finding`) F1 | LogReg (`54` feat.) F1 / Brier | RF (`54` feat.) F1 / Brier | XGBoost (`54` feat.) F1 / Brier | Source Report |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| **Original labels (`91W / 70C`)**, `GroupKFold` by DB | 0.658 | 0.905 | 0.883 / 0.092 | 0.896 / 0.086 | 0.884 / 0.097 | [artifacts/benchmark_summary.json](artifacts/benchmark_summary.json), [model_comparison.csv](reports/corrected_benchmark/model_comparison.csv) |
+| **Corrected labels (`102W / 59C`)**, `GroupKFold` by DB | 0.749 | 0.962 | **0.985** / **0.026** | 0.957 / 0.031 | 0.962 / 0.045 | [SQLGUARD_CORRECTED_BENCHMARK_REPORT.md](docs/audits/SQLGUARD_CORRECTED_BENCHMARK_REPORT.md) |
+
+### 2. Template Leakage, Rule Dependence & Disjoint Holdout (`corrected_161`)
+An independent integrity audit ([SQLGUARD_INDEPENDENT_VALIDATION_AUDIT.md](docs/audits/SQLGUARD_INDEPENDENT_VALIDATION_AUDIT.md)) found that the `161` queries derive from `55` exact questions and **`9` canonical intent-template families** repeated across the `12` schemas (`1` connected component), inflating `GroupKFold(by database)` scores:
+
+- **XGBoost binary dependence:** Calibrated XGBoost has **`100.0%` (`161/161`) prediction agreement** with `Static rules (any finding)`; its contribution on this corpus is probability calibration (`ECE: 0.381 -> 0.054`) and simulated `[0.30, 0.70]` routing compression (`360.2 -> 18.6` calls/1k), not catching unseen errors.
+- **LogReg template leakage:** `3` of the `5` rule false positives overridden by Logistic Regression (`0.9854` F1) under `by_database` grouping flip to **`0.888–0.934` errors** when the `ranking_top_bottom_k` template family is held out together.
+
+| Grouping / Ablation (`corrected_161`) | Features | LogReg F1 / AUC | RF F1 / AUC | XGBoost F1 / AUC |
+| --- | --- | ---: | ---: | ---: |
+| `GroupKFold` by `database_id` (`12`) | All `54` | 0.9854 / 0.9939 | 0.9569 / 0.9968 | 0.9619 / 0.9678 |
+| `GroupKFold` by `template_family` (`9`) | All `54` | 0.9758 / 0.9663 | 0.9569 / 0.9596 | 0.9619 / 0.9610 |
+| `GroupKFold` by `database_id` (`12`) | **No rule flags (`40`)** | 0.8402 / 0.8712 | 0.8341 / 0.8618 | 0.8169 / 0.8199 |
+| `GroupKFold` by `template_family` (`9`) | **No rule flags (`40`)** | 0.7882 / 0.8173 | 0.7946 / 0.8009 | 0.7926 / 0.7562 |
+| **Strict 2D Disjoint Holdout** (unseen DB & unseen template, `train=55`, `test=23`) | **No rule flags (`40`)** | **0.7333** / **0.7875** | 0.7879 / 0.6875 | 0.8571 / **0.6792** |
+
+*Metrics on `original_161` vs `corrected_161` evaluate different ground-truth labels; live LLM-only baselines (`"not_executed_requires_live_api_key"`) and post-fix execution accuracy (`EX`) gains remain unmeasured.*
+
+---
+
+## Limitations & Future Work
+
+- **No Spider or BIRD evaluation yet:** [`scripts/spider_bird_adapter.py`](scripts/spider_bird_adapter.py) converts Spider/BIRD JSONs, but external benchmarks have not yet been downloaded or run.
+- **Unseen schemas & complex SQL:** Real enterprise schemas (abbreviated columns, nested CTEs, window functions, `TOP N` / `QUALIFY`) and non-synthetic SQL error modes are not represented in the `161`-query corpus.
+- **Rule-engine blind spots surfaced by audit:** `_question_findings()` only inspects `WHERE` on the outermost `SELECT` (causing a false alarm on CTE queries like row `#149`), lacks a `"total" -> SUM` check (missing row `#12`), and triggers false `missing_group_by` alerts on `"by"` inside `"placed by"` or `"top K ... by metric"`.
+- **Live warehouse & live LLM verification needed:** PostgreSQL and the 6 cloud warehouse adapters need live staging integration tests, and selective `[0.30, 0.70]` routing needs live comparison against an LLM-only baseline.
+- **Single-host governance persistence:** `GovernanceStore` and shared rate-limit tables default to WAL-mode SQLite (`.sqlguard_runtime/sqlguard_governance.sqlite3`), suitable for single-host deployment rather than multi-replica clustering.
+
+---
+
+## Installation & Usage
+
+Requires Python `3.11+`.
+
+### 1. Local Setup & Automated Tests
 ```bash
 python -m venv .venv
 # Windows PowerShell: .venv\Scripts\Activate.ps1
 # macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-streamlit run app.py
-```
-
-Open the local URL printed by Streamlit. The demo database and uploaded files are stored under `.sqlguard_runtime/` by default; set `SQLGUARD_DATA_DIR` to a writable location to change this. Uploaded files are removed when cleared in the UI and stale upload files are cleaned up after 24 hours. You can upload a SQLite database up to 50 MiB. Queries are restricted to one SELECT statement and executed read-only with a time limit.
-
-The sidebar includes **Download varied demo database**. It contains example customers, orders, products, support tickets, monthly targets, and an empty import table. Some rows deliberately exercise edge cases such as NULLs, duplicate values, multiple orders per customer, an invalid date, and orphan references. For example, the unfiltered `COUNT(*)` join returns 7 India order rows, while counting distinct Indian customers with orders during 2025 returns 3. These are test data, not production records.
-
-## Optional AI suggestions
-
-The app works without a key when users provide SQL to check. To enable **Generate SQL from question** and **Ask AI for a candidate fix**, add these values to `.streamlit/secrets.toml` (create the file locally; never commit it):
-
-```toml
-OPENAI_API_KEY = "your-key"
-SQLGUARD_LLM_MODEL = "gpt-4o-mini"
-# Optional OpenAI-compatible endpoint:
-# OPENAI_BASE_URL = "https://api.openai.com/v1"
-```
-
-Question, schema, SQL, and findings are sent to that endpoint only when a user clicks a generation or review button. Result rows are not sent. Generated or proposed SQL is parsed and run read-only against the same database, then shown as a candidate for user review. Do not use sensitive data unless your provider and organization permit that data transfer.
-
-## Organization setup
-
-The app uses your organization's OpenID Connect provider for sign-in. Streamlit supports providers such as Microsoft Entra ID, Okta, Google Identity, and Auth0. Configure the provider in `[auth]` in your deployment's Streamlit secrets; use [.streamlit/secrets.example.toml](.streamlit/secrets.example.toml) as a template. Register the redirect URL as `https://<your-app-host>/oauth2callback`. Keep client secrets and the `cookie_secret` in the hosting platform's secrets manager.
-
-Set `SQLGUARD_REQUIRE_AUTH=true` and configure `SQLGUARD_ALLOWED_EMAIL_DOMAINS` or `SQLGUARD_ALLOWED_EMAILS` as an additional application access allow-list. OIDC identifies the user; the allow-list decides which accounts can use SQLGuard. Do not use a public consumer identity provider for company access unless your identity provider restricts sign-in to company accounts.
-
-Set `SQLGUARD_USER_DATABASE_URLS` to a secret map from each OIDC email to that user's or team's own least-privilege PostgreSQL login URL. SQLGuard opens the database using that login directly, starts a read-only transaction, and applies a statement timeout. It does not use one elevated application login that can switch among every team's roles. Configure provider-required TLS in each connection URL. The app keeps the URLs on the server and does not render them to users. `SQLGUARD_REQUIRE_USER_DATABASE_URLS=true` denies access if the map is missing or the signed-in user has no entry. `SQLGUARD_DATABASE_URL` remains an optional shared-credential fallback for single-role setups; do not use it when you need team-level isolation. SQLite uploads are disabled by default when an organization URL or user URL map is configured; set `SQLGUARD_ALLOW_SQLITE_UPLOADS=true` only if your data policy allows them. `SQLGUARD_REQUIRE_DATABASE=true` makes startup fail closed when no database connection is configured.
-
-### Per-user PostgreSQL permissions
-
-Map each allowed OIDC email to its own PostgreSQL login URL using `SQLGUARD_USER_DATABASE_URLS`. In Streamlit secrets, this can be a TOML table; in environment variables, provide a JSON object. Set `SQLGUARD_REQUIRE_USER_DATABASE_URLS=true` to fail closed if the mapping is missing. Each mapped database login should have only `CONNECT`, schema `USAGE`, and `SELECT` on its approved tables/views; do not grant it membership in other teams' roles, ownership, superuser, or `BYPASSRLS`. Users on the same team may map to the same team-specific login, but separate team URLs and DB logins create clearer boundaries. Schema inspection, query preview, SQL generation, and candidate review all use the resolved per-user connection.
-
-Create reader roles with only the schemas and tables/views they should see. For example:
-
-```sql
-CREATE ROLE sqlguard_sales_reader LOGIN;
-GRANT CONNECT ON DATABASE analytics TO sqlguard_sales_reader;
-GRANT USAGE ON SCHEMA sales TO sqlguard_sales_reader;
-GRANT SELECT ON ALL TABLES IN SCHEMA sales TO sqlguard_sales_reader;
-ALTER DEFAULT PRIVILEGES IN SCHEMA sales GRANT SELECT ON TABLES TO sqlguard_sales_reader;
-```
-
-Provision a password or managed identity for that login outside the SQL script, then map `analyst@example.com` to its full URL in the secret configuration. PostgreSQL enforces that login's grants even if SQLGuard's application rules make a mistake. Use separate database logins and explicit grants for data groups that need isolation.
-
-### Team row isolation with PostgreSQL RLS
-
-For teams that share a table but must see different rows, map each user's email to that team's dedicated PostgreSQL login and enforce the row boundary with PostgreSQL Row-Level Security. Since SQLGuard connects as that database login, policies can filter rows using `current_user`; the query cannot assume a different team's role unless the database administrator explicitly grants that ability. See [examples/postgres_team_rls.sql](examples/postgres_team_rls.sql) for a two-team policy template. Adapt and apply a restrictive policy to every tenant-owned table, remove broad `PUBLIC` grants, and make sure no existing permissive policy grants cross-team rows. Team logins must not be superusers, table owners, or have `BYPASSRLS`. `FORCE ROW LEVEL SECURITY` helps ensure table owners are subject to policies too. Test each login directly in PostgreSQL before connecting SQLGuard.
-
-### SCIM user and group provisioning
-
-The optional SCIM 2.0 service syncs user accounts and groups from an identity provider. Its authenticated endpoints are `/scim/v2/Users`, `/scim/v2/Groups`, `/scim/v2/ServiceProviderConfig`, `/scim/v2/Schemas`, and `/scim/v2/ResourceTypes`. It supports create, read, replace, patch, delete, pagination, and simple `eq` filters. Deleting a user deactivates their account and clears group memberships; SQLGuard checks that the SCIM user is active at sign-in and for API requests. SCIM is specified by [RFC 7644](https://www.rfc-editor.org/rfc/rfc7644.html) and [RFC 7643](https://www.rfc-editor.org/rfc/rfc7643.html); this service implements a limited subset, without bulk operations, sorting, ETags, or the full schema and filter surface.
-
-To configure it:
-
-1. Create a PostgreSQL database for the SCIM directory and create separate `sqlguard_scim_writer` and `sqlguard_scim_reader` login roles out of band. Run [examples/scim_schema.sql](examples/scim_schema.sql) once as a database administrator. The API writer needs DML only; the Streamlit reader gets `SELECT` only.
-2. Set `SQLGUARD_SCIM_DATABASE_URL` and a long random `SQLGUARD_SCIM_TOKEN` on the API service. Set `SQLGUARD_SCIM_READ_DATABASE_URL` on the UI service. Use TLS and store credentials in the deployment secret manager.
-3. Point the identity provider's SCIM connector at `https://<your-api-host>/scim/v2` and provide the bearer token. Configure the provider's OIDC sign-in separately as described above.
-4. Keep `SQLGUARD_REQUIRE_SCIM_PROVISIONING=true` to deny access to users missing from the active SCIM directory. Optionally set `SQLGUARD_GROUP_DATABASE_URLS` as a map from SCIM group `displayName` to a team's dedicated PostgreSQL login URL. A user in groups mapped to conflicting database URLs is denied access; resolve the group assignments or mapping. Per-user `SQLGUARD_USER_DATABASE_URLS` remains available for explicit user mapping.
-
-Use the Render Blueprint's generated `SQLGUARD_SCIM_TOKEN` as the identity provider connector's secret and set `SQLGUARD_SCIM_BASE_URL` to the deployed API origin. Render also needs the SCIM writer and reader database URLs and any team group URL mapping. Streamlit's `[auth]` OIDC setup is still required; SCIM provisions accounts but does not perform interactive sign-in.
-
-### Durable security audit log
-
-SQLGuard can record identity access decisions, database connection checks, SQL review/generation/suggestion actions, API review request outcomes, and SCIM provisioning changes in PostgreSQL. Records include the actor, UTC time, request/event IDs, action, outcome, data source, and limited diagnostic metadata. For query actions, only a SHA-256 fingerprint is stored; SQL text, natural-language questions, schema, and result rows are excluded. The service credential is INSERT-only, and the example grants a separate SELECT-only role for auditors. Create the roles out of band and run [examples/audit_schema.sql](examples/audit_schema.sql) once as a database administrator.
-
-Set `SQLGUARD_AUDIT_DATABASE_URL` on both the UI and API services. Set `SQLGUARD_AUDIT_REQUIRED=true` to block SQL review responses and sign-in when an audit event cannot be durably recorded; the Render Blueprint enables this by default. Without required mode, missing audit configuration disables persistence and write failures are logged without blocking actions. Keep the audit database access restricted, back it up, and define your organization's retention and export policies. SQLGuard does not include a built-in audit-log viewer or automatic retention/deletion job.
-
-When per-user database URLs are enabled for the optional API, the shared `SQLGUARD_API_TOKEN` is not accepted as a user identity. Configure `SQLGUARD_API_USER_TOKENS` as a secret JSON object mapping each email to its own random bearer token of at least 32 characters. The API validates that token, resolves the same per-user URL map, and connects with that user's/team's PostgreSQL login. Do not expose the API with only a shared token when per-user permissions are required.
-
-The PostgreSQL URLs are used by both the Streamlit app and the optional API service. Configure the per-user URL map in the secrets manager for each service. For a public API using one shared database login, set `SQLGUARD_API_TOKEN`; when per-user database URLs are enforced, configure `SQLGUARD_API_USER_TOKENS` instead, as described above. `/check-connection`, `/generate-connection`, and `/suggest-connection` use the configured per-user PostgreSQL connection; `/check`, `/generate`, and `/suggest` remain available for uploaded SQLite databases.
-
-For container deployments, use `Dockerfile.streamlit` for the UI and `Dockerfile` for the API. Both start scripts bind to the hosting platform's `PORT` (defaulting to 8501 for the UI and 8000 for the API locally). The Streamlit entry point can read a runtime-mounted secret file from `/etc/secrets/streamlit_secrets.toml` (or set `SQLGUARD_STREAMLIT_SECRETS_FILE` to another path); it copies that file into Streamlit's runtime config directory. Never bake credentials into the image. `requirements.txt` includes Streamlit's OIDC support and the PostgreSQL driver.
-
-The Render Blueprint defines both the UI and API services. During setup, provide the per-user PostgreSQL URL JSON map, allowed email domain, LLM key, SCIM reader/writer PostgreSQL URLs, audit writer PostgreSQL URL, SCIM base URL, group URL map (if used), and API per-user token map. Copy the generated `SQLGUARD_SCIM_TOKEN` into the identity provider's SCIM connector. After creating the UI service, add a Render **secret file** named `streamlit_secrets.toml` with the `[auth]` section from the example, using the real OIDC client values and deployed UI redirect URL. Render exposes Docker secret files at `/etc/secrets/<filename>` at runtime. The identity provider and PostgreSQL server must permit network access from the deployed services. Free Render instances can sleep; use an always-on plan for routine organization use.
-
-This repository provides the integration points, but a live organization deployment still needs your IdP application, managed PostgreSQL instance, hosting account, network allow-list/TLS setup, database roles, and real secrets. SCIM can provision user/group records, while administrators remain responsible for mapping groups to database logins and authoring database grants/policies. Durable audit event writing is implemented, but SQLGuard still does not include built-in monitoring, quotas, or retention administration. Treat it as an internally deployed review tool after your administrator completes the controls required by your organization.
-
-## Deploy the local/demo app
-
-1. Push this repository to a GitHub repository.
-2. In Streamlit Community Cloud, create an app from the repository and set the main file to `app.py`. `requirements.txt` installs the project and demo dependencies.
-3. Optionally add `OPENAI_API_KEY` and `SQLGUARD_LLM_MODEL` under the app's Secrets settings.
-
-The SQLite demo works without an organization database. Streamlit Community Cloud deployment requires your own account and repository access. Use the organization setup above for SSO and a managed database.
-
-## Deploy the API
-
-The API accepts database file uploads rather than arbitrary paths on its host. Upload limit is 50 MiB. `/generate` creates a query from a question and uploaded schema; `/suggest` reviews SQL and proposes a candidate. Those routes send the question, schema, SQL, and findings to the configured OpenAI-compatible API when an API key is present. Result rows are not sent.
-
-Local run:
-
-```bash
-pip install -e ".[api,org]"
-uvicorn sqlguard.api:app --app-dir src --host 0.0.0.0 --port 8000
-```
-
-For a public deployment using the shared database fallback, set `SQLGUARD_API_TOKEN` to a long random secret and pass `Authorization: Bearer <token>` on review routes. When `SQLGUARD_REQUIRE_USER_DATABASE_URLS=true`, configure `SQLGUARD_API_USER_TOKENS` instead so each caller is authenticated as the email mapped to their database URL. Set `SQLGUARD_USER_DATABASE_URLS` for the `*-connection` routes, `OPENAI_API_KEY` to enable generation and review, and optionally set `SQLGUARD_LLM_MODEL` / `OPENAI_BASE_URL`.
-
-```bash
-curl -X POST http://localhost:8000/check \
-  -H "Authorization: Bearer your-token" \
-  -F 'question=How many customers ordered in 2025?' \
-  -F 'sql=SELECT COUNT(*) FROM orders' \
-  -F 'database=@shop.db'
-```
-
-For the organization PostgreSQL source, submit `question` and `sql` as form fields to `/check-connection`, `question` to `/generate-connection`, and `question` plus `sql` to `/suggest-connection`; the service reads the database URL from its environment and never accepts a client-provided connection URL.
-
-`GET /health` is public for host health checks. The SQL review routes are open in local development if `SQLGUARD_API_TOKEN` is unset; always configure the token before exposing the API to the public internet. A `Dockerfile` and Render blueprint are included. API hosting is a separate service from Streamlit.
-
-## Python library and CLI
-
-```python
-from sqlguard import SQLGuard
-
-report = SQLGuard().check(
-    "How many customers from India ordered in 2025?",
-    "SELECT COUNT(*) FROM customers c JOIN orders o ON c.id=o.customer_id WHERE c.country='India'",
-    "shop.db",
-)
-print(report.verdict, report.risk_score, report.explanation)
-```
-
-```bash
-sqlguard --db shop.db --question "Top 5 customers" --sql "SELECT name FROM customers ORDER BY name"
-```
-
-## Detection, model training, and benchmark results
-
-SQLGuard parses each query into tables, joins, filters, aggregates (`COUNT(*)`, `COUNT(DISTINCT ...)`, `AVG`, `SUM`, `MIN`, `MAX`), `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`, `DISTINCT`, and CTEs/subqueries, then checks semantic alignment against the natural-language question (omitted location/status/time/threshold filters, year mismatch, join row multiplication, unaggregated `SELECT` without `GROUP BY`, missing/inverted `ORDER BY`, missing/mismatched `LIMIT`, aggregate mismatches, and execution signals). These signals feed a 50-feature vector scored by a trained classifier (`artifacts/sqlguard.joblib`, XGBoost by default) with selective LLM routing (`review_uncertain=True`) when the probability lies in the `[0.30, 0.70]` uncertainty band.
-
-To reproduce the 10-database benchmark dataset, feature labeling, model training, and held-out evaluation:
-
-```bash
-pip install -e ".[api,org,ml,dev]"
-python scripts/build_benchmark.py
-python scripts/label_dataset.py data/benchmark_pairs.jsonl data/benchmark_features.jsonl
-python scripts/train_classifier.py data/benchmark_features.jsonl --model-type xgboost --model-out artifacts/sqlguard.joblib
-python scripts/evaluate_benchmark.py data/benchmark_features.jsonl
+pip install -e ".[api,org,ml,demo,dev]"
 pytest -v
 ```
+*(Package name in [pyproject.toml](pyproject.toml) is `sqlguard-ai`, imported as `sqlguard`; `requirements.txt` installs only the Streamlit UI subset rather than `[api]` or `[dev]`.)*
 
-### Held-out benchmark results (`GroupKFold` across 12 databases, 161 queries: 91 wrong, 70 correct)
+### 2. Run the UI & REST API
+```bash
+# Start Streamlit Enterprise Console (default port 8501)
+python start_streamlit.py
+# Or directly:
+streamlit run app.py
 
-Every evaluated query is scored strictly out-of-fold on a database unseen during training (with sigmoid probability calibration):
+# Start FastAPI REST Service (default port 8000; OpenAPI docs at /docs)
+python start_api.py
+```
 
-| Method | Precision | Recall | F1 | FPR | FNR | ROC-AUC | Brier | LLM Calls / 1k |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Static rules (`>= 0.40`) | 0.820 | 0.549 | 0.658 | 0.157 | 0.451 | 0.879 | 0.240 | 0.0 |
-| Logistic Regression (calibrated) | 0.856 | 0.912 | 0.883 | 0.200 | 0.088 | 0.935 | 0.094 | 192.5 (80.7% saved) |
-| Random Forest (calibrated) | 0.850 | 0.934 | 0.890 | 0.214 | 0.066 | 0.950 | 0.089 | 142.9 (85.7% saved) |
-| **XGBoost (calibrated, bundled)** | **0.825** | **0.934** | **0.876** | **0.257** | **0.066** | **0.926** | **0.102** | **118.0 (88.2% saved)** |
+Copy `.env.example` to `.env` before configuring secrets. Key verified environment variables (`src/sqlguard/config.py`, `api.py`, `governance.py`, `ui.py`):
+- `SQLGUARD_ENV` (`development` or `production`)
+- `SQLGUARD_DATA_DIR` (default `.sqlguard_runtime`)
+- `SQLGUARD_API_REQUIRE_AUTH`, `SQLGUARD_API_TOKEN`, `SQLGUARD_CORS_ORIGINS`
+- `SQLGUARD_ADMIN_BOOTSTRAP_TOKEN` (one-time token for `bootstrap-admin`)
+- `SQLGUARD_ALLOW_EXTERNAL_LLM` (defaults `false` in `production`), `SQLGUARD_LLM_PROVIDER` (`openai`, `anthropic`, `gemini`), `SQLGUARD_LLM_MODEL`, and `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`
 
-## Documentation Suite
+### 3. CLI Usage
+```bash
+# Validate a single query against a SQLite database
+python -m sqlguard.cli --db examples/shop.db \
+  --question "How many customers from India ordered in 2025?" \
+  --sql "SELECT COUNT(*) FROM customers c JOIN orders o ON c.id=o.customer_id WHERE c.country='India'"
 
-- [Enterprise Readiness Audit](docs/ENTERPRISE_READINESS_AUDIT.md) & [Final Readiness Report](docs/FINAL_ENTERPRISE_READINESS_REPORT.md)
-- [Architecture](docs/ARCHITECTURE.md) · [Security](docs/SECURITY.md) · [Deployment](docs/DEPLOYMENT.md)
-- [REST API v1 Reference](docs/API.md) · [Python SDK & Integrations](docs/SDK.md)
-- [Benchmarks](docs/BENCHMARKS.md) · [Testing](docs/TESTING.md) · [Compliance Readiness](docs/COMPLIANCE_READINESS.md) · [Roadmap](docs/ROADMAP.md)
-- [Contributing](CONTRIBUTING.md)
+# Initialize first administrator account (requires SQLGUARD_ADMIN_BOOTSTRAP_TOKEN)
+python -m sqlguard.cli bootstrap-admin --email admin@company.com --display-name "Admin"
 
-The labeler compares generated and reference execution results (and marks runtime failures in generated SQL as wrong); this is a proxy label, not human-verified correctness. You can pass any Spider/BIRD-formatted JSONL (`database`, `database_id`, `question`, `generated_sql`, `reference_sql`) directly into `scripts/label_dataset.py` and `scripts/train_classifier.py`. Inspect licensing and provenance before downloading or redistributing Spider/BIRD data. To override the bundled model, set `SQLGUARD_MODEL_PATH=/path/to/model.joblib` (or `SQLGUARD_MODEL_PATH=none` for heuristic-only mode).
+# Issue a single-use password reset token or create an online governance DB backup
+python -m sqlguard.cli issue-reset-token --email analyst@company.com
+python -m sqlguard.cli backup-governance --out backups/governance.sqlite3
+```
 
-## Research basis
+### 4. Python SDK & REST API Examples
+```python
+from sqlguard import SQLGuard, QueryPolicy
 
-- [SQLens (2025)](https://arxiv.org/html/2506.04494v1) combines database and LLM signals, aggregates noisy evidence, and guides clause-level correction. Its paper links to a code release.
-- [ErrorLLM (2026)](https://arxiv.org/html/2603.03742v2) models categorized SQL errors and describes how weak error detection can lead to corruption of correct queries during refinement.
-- [Error Detection for Text-to-SQL Semantic Parsing (Findings EMNLP 2023)](https://aclanthology.org/2023.findings-emnlp.785/) studies structural question/query signals and cross-domain error detection.
+guard = SQLGuard(database="postgresql", validation_mode="hybrid")
+policy = QueryPolicy(block_select_star=True, restricted_columns=["ssn"])
+report = guard.validate(
+    "SELECT id, country FROM customers WHERE country = 'India'",
+    question="List customers in India",
+    schema="CREATE TABLE customers (id INT, country TEXT, ssn TEXT);",
+    policy=policy,
+)
+print(report.status, report.verdict, report.risk_score)
+```
 
-These papers provide research methods, not a ready-made SQLGuard product. This implementation is an independent, small-scale prototype and does not reproduce their models or reported results. The initial project brief's statement that SQLens had no public code is outdated.
+```bash
+# Versioned v1 validation endpoint
+curl -X POST http://localhost:8000/api/v1/validate \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"sql": "SELECT id FROM customers", "question": "List customer IDs", "dialect": "postgres", "schema": "CREATE TABLE customers (id INT);"}'
 
-## Limitations and safety
+# Legacy SQLite upload check
+curl -X POST http://localhost:8000/check \
+  -H "Authorization: Bearer <token>" \
+  -F "question=How many customers?" \
+  -F "sql=SELECT COUNT(*) FROM customers" \
+  -F "database=@examples/shop.db"
+```
 
-- Production single-host Docker Compose deployment (`docker-compose.prod.yml`) includes Caddy automatic HTTPS, PostgreSQL 16, shared-volume WAL SQLite governance/audit/rate-limit storage, RBAC, and one-time administrator bootstrap (`SQLGUARD_ADMIN_BOOTSTRAP_TOKEN`). Multi-replica cloud deployments still require migrating `GovernanceStore` to PostgreSQL and rate limiting to Redis.
-- Live database execution is verified on SQLite; PostgreSQL timeout/read-only flows and external cloud warehouse adapters (`Snowflake`, `BigQuery`, `Redshift`, `Databricks`, `SQL Server`, `Oracle`) are tested with mocks in CI and require live staging credentials before production use on those warehouses.
-- Semantic rules cannot establish correctness; ambiguous language and domain-specific business rules need context. Candidate SQL is never accepted automatically and must be reviewed by a person.
-- Add external uptime alerting, automated off-host backups, and scheduled retention jobs before handling critical production workloads.
-- Benchmark databases are cleaner than most business databases, so held-out evaluation and real-schema trials matter.
+### 5. Single-Host Docker Compose Stack
+`docker-compose.yml` (local HTTP bound to `127.0.0.1`) and `docker-compose.prod.yml` + `deploy/caddy/Caddyfile` (Caddy 2 HTTPS + PostgreSQL 16 + API + UI on an internal Docker network) are documented in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). *(Note: Docker builds & Caddy TLS have not been executed on the local Windows dev host where `docker` is absent.)*
+
+---
+
+## Documentation Index
+
+- **Security & Operations:** [SECURITY.md](docs/SECURITY.md) · [DEPLOYMENT.md](docs/DEPLOYMENT.md) · [API.md](docs/API.md) · [SDK.md](docs/SDK.md) · [TESTING.md](docs/TESTING.md) · [COMPLIANCE_READINESS.md](docs/COMPLIANCE_READINESS.md)
+- **Research & Experimental Audits:** [RESEARCH_IMPLEMENTATION_AUDIT.md](docs/audits/RESEARCH_IMPLEMENTATION_AUDIT.md) · [SQLGUARD_EXPERIMENTAL_VALIDATION.md](docs/audits/SQLGUARD_EXPERIMENTAL_VALIDATION.md) · [SQLGUARD_CORRECTED_BENCHMARK_REPORT.md](docs/audits/SQLGUARD_CORRECTED_BENCHMARK_REPORT.md) · [SQLGUARD_INDEPENDENT_VALIDATION_AUDIT.md](docs/audits/SQLGUARD_INDEPENDENT_VALIDATION_AUDIT.md) · [SQLGUARD_FINAL_RESEARCH_POSITIONING.md](docs/audits/SQLGUARD_FINAL_RESEARCH_POSITIONING.md)
+- **Historical Engineering Records:** [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [BENCHMARKS.md](docs/BENCHMARKS.md) · [ENTERPRISE_READINESS_AUDIT.md](docs/ENTERPRISE_READINESS_AUDIT.md) · [FINAL_ENTERPRISE_READINESS_REPORT.md](docs/FINAL_ENTERPRISE_READINESS_REPORT.md) · [PRODUCTION_SECURITY_AUDIT.md](docs/PRODUCTION_SECURITY_AUDIT.md) · [ROADMAP.md](docs/ROADMAP.md)
 
 ## License
 
-MIT. Check benchmark dataset terms separately before redistribution.
+[MIT License](LICENSE). Check Spider/BIRD dataset license terms separately before downloading or redistributing external benchmark files.

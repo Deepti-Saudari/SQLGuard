@@ -1,5 +1,11 @@
 # SQLGuard Benchmarks & ML Methodology
 
+> **December 19, 2026 Audit & Correction Note (Historical Record Preserved):**  
+> The table below records the original `evaluate_benchmark.py` output (`161` queries, `12` DBs, execution-equivalence labels). Subsequent independent audits ([`SQLGUARD_CORRECTED_BENCHMARK_REPORT.md`](audits/SQLGUARD_CORRECTED_BENCHMARK_REPORT.md) and [`SQLGUARD_INDEPENDENT_VALIDATION_AUDIT.md`](audits/SQLGUARD_INDEPENDENT_VALIDATION_AUDIT.md)) established three critical methodological caveats:  
+> 1. **`>= 0.40` vs. actual flagging:** `evaluate_benchmark.py` evaluated static rules at `>= 0.40` (`0.658` F1), whereas `analyze()` actually flags `any finding / >= 0.16` (`0.905` F1 on original labels; `0.962` F1 after correcting 11 mislabeled queries).  
+> 2. **11 label errors:** `11 / 161` semantically wrong queries matched reference rows on tiny fixtures (`wrong=False`).  
+> 3. **Cross-DB template leakage:** Because the `161` queries come from `55` questions and `9` canonical template families repeated across all 12 DBs, `GroupKFold(by database)` does not prevent template leakage; on a strict 2D disjoint holdout without rule flags (`NoRule40`), performance drops to `0.7333` LogReg F1 / `0.6792` XGBoost ROC-AUC.
+
 ## Reproducible Pipeline
 
 ```bash

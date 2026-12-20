@@ -6,7 +6,7 @@ Run the full automated suite:
 .venv\Scripts\python.exe -m pytest -v
 ```
 
-## Observed Suite Coverage (43 Tests Passed)
+## Observed Suite Coverage (52 Tests Passed)
 
 | Test Module | Scope & Verification Type |
 | --- | --- |
@@ -19,7 +19,8 @@ Run the full automated suite:
 | `tests/test_api.py` & `tests/test_api_v1_and_integrations.py` | OpenAPI schema, `/health`, `/ready`, `/metrics`, `/api/v1/*` full CRUD + validate + RBAC + cross-workspace 403, LangChain/LangGraph/LlamaIndex/FastAPI integrations |
 | `tests/test_ml_pipeline.py` | Bundled calibrated XGBoost artifact loading & scenario scoring |
 | `tests/test_performance_and_e2e.py` | 20 concurrent validations across thread pool (`p95 < 2000ms` locally) |
-| `tests/test_ui.py` | End-to-end Streamlit `AppTest` across landing screen, `01 SQL Workspace`, `02 Dashboard`, `03 Security Center`, `04 Analytics`, `05 Administration` |
+| `tests/test_production_hardening.py` | One-time concurrent-safe admin bootstrap, password strength & enumeration protection, single-use hashed password reset tokens, cross-workspace RBAC denial, API CORS/headers/`413`/`429` lockout, key expiry, Gemini header & `allow_external_llm=false` gating, CLI backup, UI analyst RBAC check |
+| `tests/test_ui.py` | End-to-end Streamlit `AppTest` across landing screen, Sign Up / Sign In / Sign Out, `01 SQL Workspace`, `02 Dashboard`, `03 Security Center`, `04 Analytics`, `05 Administration` |
 
 ## Testing Boundaries
 

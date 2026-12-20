@@ -1550,7 +1550,7 @@ def _review_tab(guard: SQLGuard, db_target, database_key: str, api_key: str | No
                 unsafe_allow_html=True,
             )
 
-        with st.expander("50-Feature Vector & Raw AST"):
+        with st.expander("54-Feature Vector & Raw AST"):
             if parts:
                 st.json(parts)
             st.json(report.features)

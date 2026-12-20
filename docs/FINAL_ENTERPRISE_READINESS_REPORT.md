@@ -69,3 +69,9 @@
 1. Run `scripts/spider_bird_adapter.py` + `train_classifier.py` on full Spider & BIRD datasets and benchmark against a live LLM-only baseline.
 2. Back `GovernanceStore` and `SlidingWindowRateLimiter` with PostgreSQL and Redis for horizontal API scaling.
 3. Run live integration tests against staging Snowflake, BigQuery, and PostgreSQL warehouses and onboard 2–3 design partners in shadow mode.
+
+---
+
+> **December 19, 2026 Post-Release Addendum (Historical Phase 1–9 Baseline Preserved Above):**  
+> - Subsequent security hardening (`702cbc8`) added one-time `SQLGUARD_ADMIN_BOOTSTRAP_TOKEN` protection, backend UI RBAC, WAL governance storage, shared rate limits, Caddy HTTPS packaging, and expanded the test suite from `43` to **`52 passed`**.  
+> - Independent validation of Section 4's synthetic benchmark ([`SQLGUARD_CORRECTED_BENCHMARK_REPORT.md`](audits/SQLGUARD_CORRECTED_BENCHMARK_REPORT.md), [`SQLGUARD_INDEPENDENT_VALIDATION_AUDIT.md`](audits/SQLGUARD_INDEPENDENT_VALIDATION_AUDIT.md)) identified `11` execution-equivalence label defects, showed that `evaluate_benchmark.py`'s `0.658` static-rule F1 stemmed from a `>= 0.40` cutoff rather than `analyze()`'s `any-finding` cutoff (`0.905` original / `0.962` corrected), and confirmed cross-DB template leakage across `9` canonical question families (`NoRule40` drops to `0.7333` LogReg F1 / `0.6792` XGBoost ROC-AUC under a strict 2D disjoint holdout).

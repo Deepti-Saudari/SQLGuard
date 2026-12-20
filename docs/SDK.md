@@ -30,7 +30,7 @@ guard = SQLGuard(database=adapter, validation_mode="hybrid")
 report = guard.validate("SELECT COUNT(*) FROM customers", question="How many customers?")
 ```
 
-Supported adapters (`src/sqlguard/adapters.py`): `sqlite`, `postgresql`, `snowflake`, `bigquery`, `redshift`, `databricks`, `sqlserver`, `oracle` (optional warehouse extras in `pyproject.toml`).
+Supported adapters (`src/sqlguard/adapters.py`): `sqlite` (live-verified), plus `postgresql`, `snowflake`, `bigquery`, `redshift`, `databricks`, `sqlserver`, and `oracle` (implemented and unit/mock-tested via optional extras in `pyproject.toml`; live warehouse integration testing remains unverified).
 
 ## Text-to-SQL Agent Integrations (`src/sqlguard/integrations.py`)
 

@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | Warehouse RBAC & Proxies | Snowflake RBAC, PostgreSQL RLS, Cyral, StrongDM | Enforce *who* can query *what*, not *whether* an LLM-written query answers the user's question accurately. |
 | BI Semantic Layers | dbt MetricFlow, Cube, Looker LookML | Constrain metrics inside BI tools, but do not inspect ad-hoc Text-to-SQL outputs from arbitrary agents. |
-| Plain LLM Self-Evaluation | Prompting GPT-4/Claude on every SQL query | Expensive, slow, and prone to false confidence; SQLGuard filters ~88% of queries locally at near-zero latency and routes only uncertain edge cases (`0.30–0.70`) to LLMs. |
+| Plain LLM Self-Evaluation | Prompting GPT-4/Claude on every SQL query | Expensive, slow, and prone to false confidence; on a 161-query synthetic benchmark, calibrated ML routed `11.8%` (original labels) / `1.9%–5.0%` (corrected labels) in `[0.30, 0.70]`, though without rule flags non-rule routing rises to `45%–49%` and real-world routing rates remain unmeasured. |
 
 ## 4. Packaging & Pricing Model Options (Proposed)
 
